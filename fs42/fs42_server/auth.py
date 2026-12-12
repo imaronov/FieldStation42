@@ -13,6 +13,7 @@ from fs42.station_manager import StationManager
 
 SESSION_COOKIE = "fs42_session"
 SESSION_MAX_AGE = 365 * 24 * 60 * 60
+API_KEY_AUTH_ENABLED = False
 
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 5 * 60
@@ -21,11 +22,53 @@ PUBLIC_PATHS = {
     "/login",
     "/logout",
     "/favicon.ico",
+    "/remote",
     "/static/login.html",
     "/static/login.js",
     "/static/common.js",
+    "/static/fs42_client.js",
+    "/static/remote.html",
+    "/stations",
+    "/player/info",
+    "/player/status",
+    "/player/channels/guide",
+    "/player/parental/clear",
+    "/player/volume/up",
+    "/player/volume/down",
+    "/player/volume/mute",
+    "/player/volume/status",
+    "/player/mpv/cycle-subtitles",
+    "/player/mpv/cycle-audio",
+    "/manage/status",
+    "/manage/restart",
+    "/manage/shutdown",
 }
-PUBLIC_PREFIXES = ("/static/themes/",)
+PUBLIC_GET_PATHS = {
+    "/",
+    "/static/index.html",
+    "/static/guide_frame.html",
+    "/static/guide.css",
+    "/summary",
+    "/summary/",
+    "/summary/channels",
+    "/summary/schedules",
+    "/player/status/queue_connected",
+    "/schedules/all",
+}
+PUBLIC_GET_ROUTE_PATTERNS = (
+    re.compile(r"/summary/schedules/[^/]+\Z"),
+)
+PUBLIC_PREFIXES = ("/static/themes/", "/static/ppv/", "/static/media_browser/")
+PUBLIC_ROUTE_PATTERNS = (
+    re.compile(r"/player/channels/(?:[0-9]+|up|down)\Z"),
+    re.compile(r"/player/web/key/[A-Za-z0-9_]+\Z"),
+    re.compile(r"/player/parental/digit/[0-9]\Z"),
+    re.compile(r"/ppv/[0-9]+\Z"),
+    re.compile(r"/media-browser/[0-9]+\Z"),
+    re.compile(r"/media-browser/[0-9]+/tmdb\Z"),
+    re.compile(r"/media-browser/[0-9]+/art/[A-Za-z0-9_-]+/.+\Z"),
+    re.compile(r"/ppv/[0-9]+/control/(?:rewind|play|pause|stop|fastForward)\Z"),
+)
 
 _API_KEY_PARAM = re.compile(r"(api_key=)[^&\s\"]*")
 
@@ -54,8 +97,19 @@ def has_valid_session(request: Request, key):
     return cookie is not None and hmac.compare_digest(cookie.encode(), session_token(key).encode())
 
 
-def is_public(path):
-    return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
+def is_public(path, method="GET"):
+    return (
+        path in PUBLIC_PATHS
+        or path.startswith(PUBLIC_PREFIXES)
+        or any(pattern.fullmatch(path) for pattern in PUBLIC_ROUTE_PATTERNS)
+        or (
+            method.upper() == "GET"
+            and (
+                path in PUBLIC_GET_PATHS
+                or any(pattern.fullmatch(path) for pattern in PUBLIC_GET_ROUTE_PATTERNS)
+            )
+        )
+    )
 
 
 def wants_html(request: Request):
@@ -101,8 +155,10 @@ def clear_login_failures(request: Request):
 
 
 async def auth_middleware(request: Request, call_next):
+    if not API_KEY_AUTH_ENABLED:
+        return await call_next(request)
     key = StationManager().api_key()
-    if key is None or is_public(request.url.path):
+    if key is None or is_public(request.url.path, request.method):
         return await call_next(request)
 
     if has_valid_session(request, key):
@@ -122,6 +178,8 @@ async def auth_middleware(request: Request, call_next):
 
 
 def require_admin(request: Request):
+    if not API_KEY_AUTH_ENABLED:
+        return
     # checked here as well as in the middleware so admin routes never depend on it alone
     key = StationManager().api_key()
     if key is None:
@@ -132,6 +190,9 @@ def require_admin(request: Request):
 
 def log_security_status():
     _l = logging.getLogger("FS42SERVER")
+    if not API_KEY_AUTH_ENABLED:
+        _l.warning("API key authentication is disabled - all endpoints are accessible to clients that can reach this server.")
+        return
     key = StationManager().api_key()
     if key is None:
         _l.warning("API security is disabled - anyone on your network can use the API. See docs/API_SECURITY.md")
