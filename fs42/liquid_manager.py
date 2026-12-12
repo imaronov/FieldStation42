@@ -18,11 +18,13 @@ class ScheduleNotFound(Exception):
 
 
 class PlayPoint:
-    def __init__(self, index, offset, plan, block_title="Unknown"):
+    def __init__(self, index, offset, plan, block_title="Unknown", station=None, block_start=None):
         self.index = index
         self.offset = offset
         self.plan: BlockPlanEntry = plan
         self.block_title = block_title
+        self.station = station
+        self.block_start = block_start
 
     def __str__(self):
         return f"PlayPoint: title={self.block_title} index={self.index} offet={self.offset} plan_len={len(self.plan)}"
@@ -43,7 +45,8 @@ def play_point_in_block(_block: LiquidBlock, when, station_conf):
         next_mark = current_mark + datetime.timedelta(seconds=entry.duration)
         if next_mark > when:
             diff = when - current_mark
-            return PlayPoint(found_index, diff.total_seconds(), _block.plan, _block.title)
+            return PlayPoint(found_index, diff.total_seconds(), _block.plan, _block.title,
+                             station_conf.get("network_name"), _block.start_time)
         current_mark = next_mark
         found_index += 1
 

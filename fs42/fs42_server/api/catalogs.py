@@ -1,4 +1,5 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from fs42.liquid_io import LiquidIO
 from fs42.station_manager import StationManager
 from fs42.catalog_api import CatalogAPI
 
@@ -30,6 +31,29 @@ async def search_all_catalogs(query: str = None):
                 })
     
     return {"query": query, "results": all_results}
+
+@router.get("/{network_name}/rotation")
+def get_rotation(network_name: str):
+    conf = StationManager().station_by_name(network_name)
+    if not conf:
+        raise HTTPException(status_code=404, detail="Station not found")
+    started_at, history = LiquidIO().rotation(conf["network_name"])
+    rows = {row["path"]: row for row in history}
+    for entry in CatalogAPI.get_entries(conf):
+        if entry.content_type == "feature":
+            rows.setdefault(entry.path, dict(
+                path=entry.path, scheduled=0, played=0, upcoming=0, last_played=None,
+            ))
+    return {"tracking_started_at": started_at, "files": list(rows.values())}
+
+
+@router.get("/{network_name}/rotation/upcoming")
+def get_rotation_upcoming(network_name: str, path: str):
+    conf = StationManager().station_by_name(network_name)
+    if not conf:
+        raise HTTPException(status_code=404, detail="Station not found")
+    return {"blocks": LiquidIO().upcoming_file_blocks(conf["network_name"], path)}
+
 
 @router.get("/{network_name}")
 async def get_catalog(network_name: str):

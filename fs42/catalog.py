@@ -69,6 +69,7 @@ class ShowCatalog:
         self._l = logging.getLogger(f"{self.config['network_name']} - CAT")
 
         # the main index for videos
+        self.rotation_counts = None
         self.clip_index = {}
         # the tag/duration cache index
         self.tag_dur_cache = {}
@@ -587,10 +588,14 @@ class ShowCatalog:
                 else:
                     err = f"Could not find candidate video for tag={tag} under {seconds} in len - maybe add some shorter content?"
                 raise (MatchingContentNotFound(err))
-            result = self._lowest_count(matches)
-            # note, this has been migrated
-            result.count += 1
-            # CatalogAPI.set_play_count(self.config, result.path, result.count)
+            if self.rotation_counts is None:
+                result = self._lowest_count(matches)
+                result.count += 1
+            else:
+                lowest = min(self.rotation_counts.get(entry.path, 0) for entry in matches)
+                result = random.choice([
+                    entry for entry in matches if self.rotation_counts.get(entry.path, 0) == lowest
+                ])
             return result
 
     def _augment_candidates(self, candidates, key, seconds, when):

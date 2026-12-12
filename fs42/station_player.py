@@ -4,6 +4,7 @@ import logging
 import multiprocessing
 import time
 import datetime
+import sqlite3
 import json
 import os
 import glob
@@ -1305,6 +1306,12 @@ class StationPlayer:
                 content_type = getattr(entry, 'content_type', 'feature')  # Get content_type from entry, default to 'feature'
                 media_type = getattr(entry, 'media_type', 'video')  # Get media_type from entry, default to 'video'
                 worked = self.play_file(entry.path, file_duration=entry.duration, offset_seconds=total_skip, is_stream=is_stream, title=title, content_type=content_type, media_type=media_type)
+                if worked and not is_stream and content_type == "feature" and play_point.station:
+                    try:
+                        from fs42.liquid_io import LiquidIO
+                        LiquidIO().record_play(play_point.station, play_point.block_start, entry.path)
+                    except sqlite3.Error:
+                        self._l.warning("Could not record rotation playback", exc_info=True)
                 if self._pending_response:
                     response = self._pending_response
                     self._pending_response = None
