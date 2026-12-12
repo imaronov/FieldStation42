@@ -12,7 +12,7 @@ from fs42.slot_reader import SlotReader
 from fs42 import timings
 from fs42.liquid_blocks import LiquidBlock, LiquidClipBlock, LiquidOffAirBlock, LiquidLoopBlock, LiquidWebBlock, loop_clips
 from fs42.sequence_api import SequenceAPI
-from fs42.catalog_api import CatalogAPI
+from fs42.liquid_io import LiquidIO
 from fs42.liquid_api import LiquidAPI
 from fs42.marathon_agent import MarathonAgent
 from fs42.path_query import PathQuery
@@ -500,7 +500,15 @@ class LiquidSchedule:
                     exclusion_index[rp] = []
                 exclusion_index[rp].append((block.start_time, block.end_time))
 
+    def _count_rotation_block(self, block):
+        entries = block.content if isinstance(block.content, list) else [block.content]
+        for path in {entry.path for entry in entries if entry and entry.content_type == "feature"}:
+            counts = self.catalog.rotation_counts
+            counts[path] = counts.get(path, 0) + 1
+
     def _fluid(self, start_time, end_target):
+        _, rotation = LiquidIO().rotation(self.conf["network_name"])
+        self.catalog.rotation_counts = {row["path"]: row["scheduled"] for row in rotation}
         # this is the core of the scheduler.
         new_blocks = []
         current_mark = start_time
@@ -607,6 +615,7 @@ class LiquidSchedule:
 
             if new_block:
                 block_batch.append(new_block)
+                self._count_rotation_block(new_block)
                 self._register_exclusion(exclusion_index, new_block)
 
             # Only ordinary content blocks participate in increment filling.
@@ -682,6 +691,7 @@ class LiquidSchedule:
                         SequenceAPI.get_next_in_sequence(self.conf, seq_name, fill_tag_str)
 
                     block_batch.append(extra_block)
+                    self._count_rotation_block(extra_block)
 
                     self._register_exclusion(
                         exclusion_index,
@@ -696,6 +706,7 @@ class LiquidSchedule:
             # here
             if not block_batch and new_block:
                 block_batch.append(new_block)
+                self._count_rotation_block(new_block)
                 self._register_exclusion(exclusion_index, new_block)
 
             new_blocks.extend(block_batch)
@@ -703,9 +714,8 @@ class LiquidSchedule:
             current_mark = next_mark
         self._l.info("Content and reel schedules are completed")
 
-        # now, make plans for all the blocks and make list to update play counts
+        # Finalize playback plans before saving the blocks.
         self._l.info(f"Building plans for {len(new_blocks)} new schedule blocks")
-        play_counts = []
 
         for i, block in enumerate(new_blocks):
             # set lookahead tags for coming-up-next bump support
@@ -720,13 +730,7 @@ class LiquidSchedule:
             ]
 
             block.make_plan(self.catalog)
-            if block.content:
-                # if the block has content, then we need to increment the play count
-                play_counts.append(block.content)
-
-        self._l.debug("Plans completed - updating play counts")
-        CatalogAPI.update_play_counts(self.conf, play_counts)
-        self._l.debug("Counts updated")
+        # Rotation counts are written with the saved blocks.
         self._blocks = new_blocks
         self._l.info("Saving blocks to disk")
         LiquidAPI.add_blocks(self.conf, new_blocks)

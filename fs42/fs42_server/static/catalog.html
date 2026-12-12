@@ -42,8 +42,10 @@
                     </div>
                     ${logDisplay.replace('log-frame', 'rebuild-log-frame').replace('log-header-text', 'rebuild-log-header').replace('log-dismiss', 'rebuild-log-dismiss').replace('log-content', 'rebuild-log')}
                     <div id="catalog-table-frame" class="pure-u-1">
-                        <h2 id="catalog-table-header" style="display:none;">Catalog Entries</h2>
-                        <div id="catalog-table"></div>
+                        <details id="catalog-entries-view" open hidden>
+                            <summary>Catalog Entries</summary>
+                            <div id="catalog-table"></div>
+                        </details>
                     </div>
                 `;
 
@@ -99,7 +101,7 @@
                     document.getElementById('station-summary-table').innerHTML = '';
                     header.style.display = 'none';
                     document.getElementById('catalog-table').innerHTML = '';
-                    document.getElementById('catalog-table-header').style.display = 'none';
+                    catalogEntriesView.hidden = true;
                     return;
                 }
                 const station = stations.find(s => s.network_name === networkName);
@@ -112,16 +114,17 @@
                 }
             }
 
+            const catalogEntriesView = document.getElementById('catalog-entries-view');
             async function loadCatalog(networkName) {
                 const entries = await window.fs42Common.fetchCatalog(networkName);
+                if (selectedStation !== networkName) return;
                 const table = document.getElementById('catalog-table');
-                const header = document.getElementById('catalog-table-header');
                 if (entries && entries.length > 0) {
                     table.innerHTML = window.fs42Common.renderCatalogTable(entries);
-                    header.style.display = '';
+                    catalogEntriesView.hidden = false;
                 } else {
                     table.innerHTML = '';
-                    header.style.display = 'none';
+                    catalogEntriesView.hidden = true;
                 }
             }
 
@@ -179,7 +182,7 @@
                 selectedStation = e.target.value || 'all';
                 updateStationSummary(selectedStation);
                 document.getElementById('catalog-table').innerHTML = '';
-                document.getElementById('catalog-table-header').style.display = 'none';
+                catalogEntriesView.hidden = true;
                 document.getElementById('rebuild-log').textContent = '';
                 document.getElementById('rebuild-log-header').style.display = 'none';
                 document.getElementById('rebuild-log-frame').style.display = 'none';
@@ -200,7 +203,7 @@
                 document.getElementById('rebuild-log').textContent = `Starting rebuild for ${stationText}...`;
                 document.getElementById('rebuild-log-header').style.display = '';
                 document.getElementById('catalog-table').innerHTML = '';
-                document.getElementById('catalog-table-header').style.display = 'none';
+                catalogEntriesView.hidden = true;
                 document.getElementById('station-summary-table').innerHTML = '';
                 document.getElementById('station-summary-header').style.display = 'none';
                 try {
