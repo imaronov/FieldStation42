@@ -843,10 +843,12 @@ button {
 	opacity: 0.5;
 }
 
-.settings-show:focus {
-	background: #531a1d;
-	outline: 2px solid #fff;
-	outline-offset: -2px;
+.library-settings button.remote-focused,
+.library-settings button:focus {
+	background: #b50914;
+	color: #fff;
+	outline: 3px solid #fff;
+	outline-offset: -3px;
 }
 
 #details-start-over {

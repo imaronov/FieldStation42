@@ -617,6 +617,22 @@
 	const displayCategories = document.getElementById('display-categories');
 	const displayStatus = document.getElementById('display-status');
 	let selectedSettingsButton = settingsMenuButtons[0];
+	let settingsFocusedControl = null;
+
+	function markSettingsFocus(control) {
+		settingsFocusedControl?.classList.remove('remote-focused');
+		settingsFocusedControl = control;
+		control.classList.add('remote-focused');
+	}
+
+	function focusSettingsControl(control) {
+		markSettingsFocus(control);
+		control.focus();
+	}
+
+	librarySettings.addEventListener('focusin', (event) => {
+		if (event.target.matches('button')) markSettingsFocus(event.target);
+	});
 	const settingsBack = document.getElementById('settings-back');
 	const settingsList = document.getElementById('settings-progress-list');
 	const settingsActions = librarySettings.querySelector('.settings-actions');
@@ -756,7 +772,7 @@
 			|| (!canClear && document.activeElement === clearHistoryButton)) settingsRestart.focus();
 		resetProgressButton.hidden = !canReset;
 		clearHistoryButton.hidden = !canClear;
-		if (focus) settingsList.children[settingsIndex].focus();
+		if (focus) focusSettingsControl(settingsList.children[settingsIndex]);
 	}
 
 	function renderSettingsItems() {
@@ -848,7 +864,7 @@
 		progressPanel.hidden = true;
 		displayPanel.hidden = true;
 		settingsMenu.hidden = false;
-		selectedSettingsButton.focus();
+		focusSettingsControl(selectedSettingsButton);
 	}
 
 	function renderDisplayCategories() {
@@ -899,7 +915,7 @@
 		displayPanel.hidden = false;
 		displayStatus.hidden = true;
 		renderDisplayCategories();
-		displayCategories.firstElementChild.focus();
+		focusSettingsControl(displayCategories.firstElementChild);
 	}
 
 	async function openProgressSettings(kind) {
@@ -1558,7 +1574,7 @@
 				libraryNavActive = false;
 				if (libraryFilter === 'settings') {
 					if (!progressPanel.hidden) selectSettingsItem(settingsIndex);
-					else if (!displayPanel.hidden) displayCategories.firstElementChild.focus();
+					else if (!displayPanel.hidden) focusSettingsControl(displayCategories.firstElementChild);
 					else openSettingsMenu();
 				}
 				else if (rows.length) renderSelection();
@@ -1567,14 +1583,16 @@
 			return;
 		}
 		if (libraryFilter === 'settings') {
-			const action = document.activeElement;
+			const active = document.activeElement;
+			const action = librarySettings.contains(active) ? active : settingsFocusedControl;
 			if (!displayPanel.hidden) {
 				const choices = [displayBack, ...displayCategories.children];
 				const index = Math.max(0, choices.indexOf(action));
 				if (key === 'Enter') choices[index].click();
-				else if (key === 'PageUp' || key === 'PageDown') {
-					const next = Math.max(0, Math.min(index + (key === 'PageUp' ? -1 : 1), choices.length - 1));
-					choices[next].focus();
+				else if (['PageUp', 'PageDown', 'NavLeft', 'NavRight'].includes(key)) {
+					const up = key === 'PageUp' || key === 'NavLeft';
+					const next = Math.max(0, Math.min(index + (up ? -1 : 1), choices.length - 1));
+					focusSettingsControl(choices[next]);
 				}
 				return;
 			}
@@ -1586,11 +1604,12 @@
 				else if (key === 'PageUp' && index === 0) {
 					libraryNavActive = true;
 					libraryNavIndex = libraryNavItems.findIndex((item) => item.dataset.libraryFilter === 'settings');
-					action.blur?.();
+					action?.classList.remove('remote-focused');
+					action?.blur();
 					renderLibraryNavigation();
 				} else if (up || down) {
 					const next = Math.max(0, Math.min(index + (up ? -1 : 1), settingsMenuButtons.length - 1));
-					settingsMenuButtons[next].focus();
+					focusSettingsControl(settingsMenuButtons[next]);
 				}
 				return;
 			}
@@ -1608,7 +1627,8 @@
 			} else if (key === 'PageUp' && settingsIndex === 0) {
 				libraryNavActive = true;
 				libraryNavIndex = libraryNavItems.findIndex((item) => item.dataset.libraryFilter === 'settings');
-				action.blur?.();
+				action?.classList.remove('remote-focused');
+				action?.blur();
 				renderLibraryNavigation();
 			} else if (!progressPanel.hidden && (key === 'PageUp' || key === 'PageDown')) {
 				selectSettingsItem(settingsIndex + (key === 'PageUp' ? -1 : 1));
