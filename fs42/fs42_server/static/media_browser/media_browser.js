@@ -47,6 +47,8 @@
 	const seasonTabs = document.getElementById('season-tabs');
 	const episodeList = document.getElementById('episode-list');
 	const libraryNavItems = Array.from(document.querySelectorAll('[data-library-filter]'));
+	const libraryMenuToggle = document.getElementById('library-menu-toggle');
+	const libraryNavigation = document.getElementById('library-navigation');
 	const librarySearches = new Map([
 		['movies', { input: document.getElementById('movie-search'), toolbar: document.getElementById('movie-toolbar') }],
 		['shows', { input: document.getElementById('show-search'), toolbar: document.getElementById('show-toolbar') }],
@@ -378,11 +380,30 @@
 		selectLibrary(item.dataset.libraryFilter);
 	}
 
+	function setLibraryMenuOpen(open, restoreFocus = false) {
+		libraryMenuToggle.setAttribute('aria-expanded', String(open));
+		if (restoreFocus) libraryMenuToggle.focus({ preventScroll: true });
+	}
+
+	libraryMenuToggle.addEventListener('click', () => {
+		setLibraryMenuOpen(libraryMenuToggle.getAttribute('aria-expanded') !== 'true');
+	});
+	document.addEventListener('pointerdown', (event) => {
+		if (!libraryMenuToggle.contains(event.target) && !libraryNavigation.contains(event.target)) {
+			setLibraryMenuOpen(false);
+		}
+	});
+	window.addEventListener('resize', () => {
+		if (!libraryMenuToggle.getClientRects().length) setLibraryMenuOpen(false);
+	});
+
 	libraryNavItems.forEach((item, index) => {
 		item.addEventListener('click', () => {
+			const menuWasOpen = libraryMenuToggle.getAttribute('aria-expanded') === 'true';
 			libraryNavIndex = index;
 			libraryNavActive = false;
 			selectLibrary(item.dataset.libraryFilter);
+			setLibraryMenuOpen(false, menuWasOpen && item.dataset.libraryFilter !== 'settings');
 		});
 	});
 
@@ -498,6 +519,19 @@
 	const movieProgressButton = document.getElementById('settings-movie-progress');
 	const displayButton = document.getElementById('settings-display');
 	const autoplaySwitch = document.getElementById('settings-autoplay');
+	const browserPlaybackSwitch = document.getElementById('settings-browser-playback');
+	const browserPlaybackKey = `myflix-browser-playback:${channelNumber}`;
+	const browserPlayer = document.getElementById('browser-player');
+	const browserVideo = document.getElementById('browser-video');
+	const browserTitle = document.getElementById('browser-video-title');
+	const browserStop = document.getElementById('browser-stop');
+	const browserFullscreen = document.getElementById('browser-fullscreen');
+	const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent)
+		|| (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+	const browserStatus = document.getElementById('browser-video-status');
+	let browserPlaybackEnabled = false;
+	let browserSession = null;
+	let browserProgressWrites = Promise.resolve();
 	const settingsMenuControls = Array.from(settingsMenu.querySelectorAll('button, input'));
 	const countdown = document.getElementById('autoplay-countdown');
 	const countdownTime = document.getElementById('autoplay-time');
@@ -508,10 +542,12 @@
 	let focusBeforeCountdown = null;
 	try {
 		autoplayEnabled = localStorage.getItem(autoplayKey) !== 'off';
+		browserPlaybackEnabled = localStorage.getItem(browserPlaybackKey) === 'on';
 	} catch (error) {
 		console.warn('Could not load the autoplay preference:', error);
 	}
 	autoplaySwitch.setAttribute('aria-checked', String(autoplayEnabled));
+	browserPlaybackSwitch.setAttribute('aria-checked', String(browserPlaybackEnabled));
 	const displayPanel = document.getElementById('display-settings');
 	const displayBack = document.getElementById('display-back');
 	const displayCategories = document.getElementById('display-categories');
@@ -1017,8 +1053,171 @@
 		else renderEmptyLibrary('all');
 	}
 
+	function saveBrowserPosition(session, finished = false) {
+		const position = browserVideo.currentTime;
+		if (!finished && (!session.started || session.finished || !Number.isFinite(position))) return browserProgressWrites;
+		session.lastSavedAt = Date.now();
+		browserProgressWrites = browserProgressWrites
+			.catch(() => {})
+			.then(async () => {
+				const response = await fetch(`/media-browser/${channelNumber}/video-progress/${session.path}`, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ position_seconds: finished ? 0 : position, finished }),
+					keepalive: true,
+				});
+				if (!response.ok) throw new Error('Could not save playback progress.');
+			});
+		browserProgressWrites.catch((error) => console.warn(error));
+		return browserProgressWrites;
+	}
+
+	function exitBrowserFullscreen() {
+		try {
+			if (browserVideo.webkitDisplayingFullscreen && typeof browserVideo.webkitExitFullscreen === 'function') {
+				browserVideo.webkitExitFullscreen();
+			} else if (document.fullscreenElement === browserVideo) {
+				document.exitFullscreen().catch(console.warn);
+			}
+		} catch (error) {
+			console.warn('Could not exit fullscreen:', error);
+		}
+	}
+
+	browserFullscreen.hidden = !ios || !(typeof browserVideo.webkitEnterFullscreen === 'function' || document.fullscreenEnabled);
+	browserFullscreen.addEventListener('click', async () => {
+		if (!browserSession) return;
+		try {
+			if (typeof browserVideo.webkitEnterFullscreen === 'function' && browserVideo.webkitSupportsFullscreen) {
+				browserVideo.webkitEnterFullscreen();
+			} else if (document.fullscreenEnabled && browserVideo.requestFullscreen) {
+				await browserVideo.requestFullscreen();
+			} else {
+				throw new Error('Fullscreen is unavailable for this video.');
+			}
+		} catch (error) {
+			browserStatus.textContent = 'Fullscreen is unavailable for this video.';
+			browserStatus.hidden = false;
+		}
+	});
+
+	async function stopBrowserPlayback() {
+		const session = browserSession;
+		if (!session) return;
+		browserSession = null;
+		clearInterval(session.countdown);
+		const saved = saveBrowserPosition(session);
+		exitBrowserFullscreen();
+		browserVideo.pause();
+		browserVideo.removeAttribute('src');
+		browserVideo.load();
+		browserPlayer.hidden = true;
+		countdown.hidden = true;
+		focusBeforeCountdown = null;
+		app.inert = false;
+		modal.inert = false;
+		session.previousFocus?.focus?.({ preventScroll: true });
+		try {
+			await saved;
+		} catch (error) {
+			console.warn(error);
+		}
+		if (!browserSession) await restorePlaybackPage();
+	}
+
+	function startBrowserPlayback(item, libraryId, nextEpisodes, resume, previousFocus = document.activeElement) {
+		const path = [libraryId, ...(item.episode_path || item.movie_path).split('/')].map(encodeURIComponent).join('/');
+		const session = {
+			path, libraryId, nextEpisodes, previousFocus, started: false, finished: false, lastSavedAt: Date.now(),
+			resumeAt: resume && !watchHistory.get(item.history_path)?.finished
+				? watchHistory.get(item.history_path)?.position_seconds || 0 : 0,
+		};
+		browserSession = session;
+		browserTitle.textContent = item.title;
+		browserStatus.hidden = true;
+		app.inert = true;
+		modal.inert = true;
+		browserPlayer.hidden = false;
+		browserFullscreen.disabled = true;
+		browserVideo.focus({ preventScroll: true });
+		const stream = ios && /\.(mkv|avi)$/i.test(item.episode_path || item.movie_path)
+			? 'ios-video/index.m3u8' : 'video';
+		browserVideo.src = `/media-browser/${channelNumber}/${stream}/${path}`;
+		browserVideo.play().catch((error) => {
+			if (browserSession !== session || error.name === 'AbortError') return;
+			if (error.name === 'NotAllowedError') {
+				browserStatus.textContent = 'Press Play to start the video.';
+				browserStatus.hidden = false;
+				browserVideo.focus({ preventScroll: true });
+			} else showBrowserVideoError();
+		});
+	}
+
+	function showBrowserVideoError() {
+		if (!browserSession) return;
+		browserStatus.textContent = 'This video could not play in the browser. Turn off Browser Playback in Settings to try MPV.';
+		browserStatus.hidden = false;
+	}
+
+	function seekToBrowserResumePosition() {
+		if (!browserSession?.resumeAt || browserVideo.readyState < 1 || !Number.isFinite(browserVideo.duration)) return;
+		const position = browserSession.resumeAt;
+		browserSession.resumeAt = 0;
+		if (position < browserVideo.duration) browserVideo.currentTime = position;
+	}
+	browserVideo.addEventListener('loadedmetadata', seekToBrowserResumePosition);
+	browserVideo.addEventListener('loadedmetadata', () => { browserFullscreen.disabled = false; });
+	browserVideo.addEventListener('durationchange', seekToBrowserResumePosition);
+	browserVideo.addEventListener('playing', () => {
+		if (!browserSession) return;
+		browserSession.started = true;
+		browserStatus.hidden = true;
+	});
+	browserVideo.addEventListener('timeupdate', () => {
+		if (browserSession && Date.now() - browserSession.lastSavedAt >= 5000) saveBrowserPosition(browserSession);
+	});
+	browserVideo.addEventListener('pause', () => {
+		if (browserSession && !browserVideo.ended) saveBrowserPosition(browserSession);
+	});
+	browserVideo.addEventListener('error', showBrowserVideoError);
+	browserVideo.addEventListener('ended', () => {
+		const session = browserSession;
+		if (!session || session.finished) return;
+		session.finished = true;
+		saveBrowserPosition(session, true);
+		const [next, ...remaining] = session.nextEpisodes;
+		if (!autoplayEnabled || !next) {
+			stopBrowserPlayback();
+			return;
+		}
+		exitBrowserFullscreen();
+		let seconds = 5;
+		showAutoplayCountdown({ detail: { path: next.history_path, seconds } });
+		session.countdown = setInterval(() => {
+			if (--seconds > 0) {
+				showAutoplayCountdown({ detail: { path: next.history_path, seconds } });
+				return;
+			}
+			clearInterval(session.countdown);
+			showAutoplayCountdown({ detail: { seconds: 0 } });
+			startBrowserPlayback(next, session.libraryId, remaining, false, session.previousFocus);
+		}, 1000);
+	});
+	browserStop.addEventListener('click', stopBrowserPlayback);
+	window.addEventListener('myflix-window-hidden', stopBrowserPlayback);
+	window.addEventListener('pagehide', () => {
+		if (browserSession) saveBrowserPosition(browserSession);
+	});
+
 	async function playItem(item, show = openShow, resume = false) {
 		if (!item?.video_path || selecting) return;
+		const libraryId = item.episode_path ? show?.library_id : item.library_id;
+		if (browserPlaybackEnabled && libraryId && (item.movie_path || item.episode_path)) {
+			const episodes = item.episode_path && show ? showEpisodes(show) : [];
+			const index = episodes.findIndex((episode) => episode.history_path === item.history_path);
+			startBrowserPlayback(item, libraryId, index < 0 ? [] : episodes.slice(index + 1), resume);
+			return;
+		}
 		selecting = true;
 		message.classList.remove('loading');
 		message.textContent = `Starting ${item.title}…`;
@@ -1078,6 +1277,10 @@
 
 	async function cancelAutoplayCountdown() {
 		if (countdown.hidden || countdownCancel.disabled) return;
+		if (browserSession) {
+			await stopBrowserPlayback();
+			return;
+		}
 		countdownCancel.disabled = true;
 		try {
 			await window.fs42Api.post('player/web/key/Escape', {});
@@ -1437,9 +1640,47 @@
 	}
 
 	document.addEventListener('keydown', (event) => {
+		if (event.key === 'Escape' && libraryMenuToggle.getAttribute('aria-expanded') === 'true') {
+			event.preventDefault();
+			setLibraryMenuOpen(false, true);
+			return;
+		}
+		if (event.isTrusted && (event.target === libraryMenuToggle
+			|| (libraryMenuToggle.getAttribute('aria-expanded') === 'true' && libraryNavigation.contains(event.target)))
+			&& (event.key === 'Enter' || event.key === ' ')) return;
+		if (event.key === 'MediaPlay' || event.key === 'MediaPause') {
+			if (browserSession && countdown.hidden) {
+				if (event.key === 'MediaPlay') browserVideo.play().catch(showBrowserVideoError);
+				else browserVideo.pause();
+			}
+			return;
+		}
+		if (event.key === 'MediaStop') {
+			if (browserSession) {
+				event.preventDefault();
+				stopBrowserPlayback();
+			}
+			return;
+		}
 		if (!countdown.hidden) {
 			event.preventDefault();
 			if (event.key === 'Enter' || event.key === 'Escape') cancelAutoplayCountdown();
+			return;
+		}
+		if (browserSession) {
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				stopBrowserPlayback();
+			} else if (event.key === 'Enter' || event.key === ' ') {
+				if (event.isTrusted) return;
+				event.preventDefault();
+				if (browserVideo.paused) browserVideo.play().catch(showBrowserVideoError);
+				else browserVideo.pause();
+			} else if (['NavLeft', 'NavRight'].includes(event.key) && Number.isFinite(browserVideo.duration)) {
+				event.preventDefault();
+				const step = event.key === 'NavLeft' ? -10 : 10;
+				browserVideo.currentTime = Math.max(0, Math.min(browserVideo.duration, browserVideo.currentTime + step));
+			}
 			return;
 		}
 		const isSearchKey = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
@@ -1663,12 +1904,39 @@
 			console.warn('Could not save the autoplay preference:', error);
 		}
 	});
+	browserPlaybackSwitch.addEventListener('click', () => {
+		browserPlaybackEnabled = !browserPlaybackEnabled;
+		browserPlaybackSwitch.setAttribute('aria-checked', String(browserPlaybackEnabled));
+		try {
+			localStorage.setItem(browserPlaybackKey, browserPlaybackEnabled ? 'on' : 'off');
+		} catch (error) {
+			console.warn('Could not save the browser playback preference:', error);
+		}
+	});
 	countdownCancel.addEventListener('click', cancelAutoplayCountdown);
 	refreshCatalogButton.addEventListener('click', () => manageCatalogCache('refresh'));
 	clearCatalogButton.addEventListener('click', () => manageCatalogCache('clear'));
 	clearCatalogButton.addEventListener('blur', resetCatalogConfirmation);
 	window.addEventListener('myflix-episode-countdown', showAutoplayCountdown);
 	window.addEventListener('myflix-playback-return', restorePlaybackPage);
+	window.addEventListener('myflix-channel-enter', () => {
+		setLibraryMenuOpen(false);
+		if (browserSession) stopBrowserPlayback();
+		if (!modal.hidden) {
+			detailItem = null;
+			closeDetails();
+		}
+		countdown.hidden = true;
+		focusBeforeCountdown = null;
+		resetCatalogConfirmation();
+		resetHistoryConfirmation();
+		libraryNavActive = false;
+		libraryNavIndex = 0;
+		for (const { input } of librarySearches.values()) input.value = '';
+		if (catalogRevision !== null) selectLibrary('all');
+		railsElement.scrollTop = 0;
+		restorePlaybackPage();
+	});
 	hero.addEventListener('dblclick', activateSelection);
 
 	async function loadStationName() {

@@ -1326,7 +1326,7 @@ class StationPlayer:
             cached_key, process, queue = cached_view
             if cached_key == view_key and process.is_alive():
                 self.web_process, self.web_queue = process, queue
-                queue.put("resume_window")
+                queue.put("resume_myflix_home")
             else:
                 self._close_web_renderer(process, queue)
                 cached_view = None
@@ -1386,6 +1386,15 @@ class StationPlayer:
             response = self.input_check_fn()
             if response:
                 # Check if this is a web_key command - forward to web process
+                if keep_myflix and response.status == PlayerState.SUCCESS and isinstance(response.payload, str):
+                    browser_key = {
+                        "mpv_command:ppv_stop": "MediaStop",
+                        "mpv_command:ppv_play": "MediaPlay",
+                        "mpv_command:ppv_pause": "MediaPause",
+                    }.get(response.payload)
+                    if browser_key:
+                        self.web_queue.put(f"key:{browser_key}")
+                        continue
                 if self.handle_runtime_command_outcome(response):
                     continue
                 if response.payload and isinstance(response.payload, str) and response.payload.startswith("web_key:"):

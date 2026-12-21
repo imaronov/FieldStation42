@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 from hashlib import sha256
 from html.parser import HTMLParser
-from math import isfinite
+from math import ceil, isfinite
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from requests import RequestException
 
 from fs42.nfo_agent import NFOAgent
-from fs42.episode_history import clear_episode_history, episode_history, reset_playback_progress
+from fs42.episode_history import clear_episode_history, episode_history, record_episode, reset_playback_progress
 from fs42.station_manager import StationManager
 from .duration_cache import cached_durations, clear_duration_cache, get_duration, indexed_durations, store_durations
 from .player import connected_command_queue
@@ -46,6 +46,9 @@ _catalog_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="myflix-
 _metadata_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="myflix-metadata")
 _episode_metadata_locks = tuple(threading.Lock() for _ in range(32))
 _episode_cache_epoch = 0
+IOS_SEGMENT_SECONDS = 6
+_ios_transcode_slots = threading.BoundedSemaphore(2)
+_ios_segment_locks = tuple(threading.Lock() for _ in range(16))
 
 
 def configured_libraries(station):
@@ -770,6 +773,106 @@ class MoviePlaybackRequest(BaseModel):
     library_id: str
     movie_path: str
     resume: bool = False
+
+
+class BrowserPlaybackProgress(BaseModel):
+    position_seconds: float = 0
+    finished: bool = False
+
+
+def _browser_video_path(channel_number, library_id, video_path):
+    kind = "movies" if library_id.startswith("movies-") else "shows"
+    candidate = _library_video_path(channel_number, library_id, video_path, kind)
+    station = StationManager().station_by_channel(channel_number)
+    library = next(entry for entry in configured_libraries(station or {}) if entry["id"] == library_id)
+    root = os.path.realpath(library["path"])
+    try:
+        inside = os.path.commonpath((root, os.path.realpath(candidate))) == root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise HTTPException(status_code=404, detail="Video not found")
+    return station, candidate
+
+
+@router.api_route("/{channel_number}/video/{library_id}/{video_path:path}", methods=["GET", "HEAD"])
+def stream_browser_video(channel_number: int, library_id: str, video_path: str):
+    _, candidate = _browser_video_path(channel_number, library_id, video_path)
+    return FileResponse(candidate, headers={"Cache-Control": "private, no-store"})
+
+
+@lru_cache(maxsize=24)
+def _encode_ios_segment(path, modified_ns, size, index, seconds):
+    result = subprocess.run(
+        ["ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
+         "-format_whitelist", "matroska,avi", "-threads", "2", "-ss", str(index * IOS_SEGMENT_SECONDS),
+         "-i", path, "-t", f"{seconds:.6f}", "-map", "0:V:0", "-map", "0:a:0?",
+         "-filter_threads", "1",
+         "-vf", "scale=w='min(960,iw)':h='min(540,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,fps=30",
+         "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+         "-crf", "23", "-maxrate", "2400k", "-bufsize", "2400k",
+         "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000",
+         "-f", "mpegts", "pipe:1"],
+        capture_output=True, check=True, timeout=25,
+    )
+    if len(result.stdout) < 188:
+        raise ValueError("Empty video segment")
+    return result.stdout
+
+
+@router.get("/{channel_number}/ios-video/{part}/{library_id}/{video_path:path}")
+def stream_ios_video(channel_number: int, part: str, library_id: str, video_path: str):
+    _, path = _browser_video_path(channel_number, library_id, video_path)
+    if Path(path).suffix.lower() not in {".mkv", ".avi"}:
+        raise HTTPException(status_code=404, detail="No iOS stream for this file type")
+    segment = re.fullmatch(r"(\d{1,6})\.ts", part)
+    if part != "index.m3u8" and segment is None:
+        raise HTTPException(status_code=404, detail="Stream part not found")
+    try:
+        stat = os.stat(path)
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="Video not found") from exc
+    duration = get_duration(path, stat.st_mtime_ns, stat.st_size, _probe_runtime_seconds)
+    if duration is None or not isfinite(duration) or duration <= 0:
+        raise HTTPException(status_code=422, detail="Could not determine video duration")
+    count = ceil(duration / IOS_SEGMENT_SECONDS)
+    headers = {"Cache-Control": "private, no-store"}
+
+    def segment_duration(index):
+        return min(IOS_SEGMENT_SECONDS, duration - index * IOS_SEGMENT_SECONDS)
+
+    if part == "index.m3u8":
+        playlist = ["#EXTM3U", "#EXT-X-VERSION:3", f"#EXT-X-TARGETDURATION:{IOS_SEGMENT_SECONDS}",
+                    "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-INDEPENDENT-SEGMENTS"]
+        suffix = f"{quote(library_id, safe='')}/{quote(video_path, safe='/')}"
+        for index in range(count):
+            if index:
+                playlist.append("#EXT-X-DISCONTINUITY")
+            playlist.extend((f"#EXTINF:{segment_duration(index):.6f},",
+                             f"/media-browser/{channel_number}/ios-video/{index}.ts/{suffix}"))
+        playlist.append("#EXT-X-ENDLIST")
+        return Response("\n".join(playlist) + "\n", media_type="application/vnd.apple.mpegurl", headers=headers)
+
+    index = int(segment[1])
+    if index >= count:
+        raise HTTPException(status_code=404, detail="Video segment not found")
+    lock = _ios_segment_locks[hash((path, index)) % len(_ios_segment_locks)]
+    try:
+        with lock, _ios_transcode_slots:
+            data = _encode_ios_segment(path, stat.st_mtime_ns, stat.st_size, index, segment_duration(index))
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        logging.getLogger("MEDIA_BROWSER_API").warning("Could not encode iOS video segment %s: %s", index, exc)
+        raise HTTPException(status_code=503, detail="Could not prepare this video segment") from exc
+    return Response(data, media_type="video/mp2t", headers=headers)
+
+
+@router.post("/{channel_number}/video-progress/{library_id}/{video_path:path}")
+def save_browser_progress(channel_number: int, library_id: str, video_path: str, progress: BrowserPlaybackProgress):
+    if not isfinite(progress.position_seconds) or progress.position_seconds < 0:
+        raise HTTPException(status_code=422, detail="Invalid playback position")
+    station, candidate = _browser_video_path(channel_number, library_id, video_path)
+    record_episode(station["network_name"], candidate, progress.finished, progress.position_seconds)
+    return {"success": True}
 
 
 @router.get("/{channel_number}/episode-history")

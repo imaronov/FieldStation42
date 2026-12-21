@@ -206,9 +206,13 @@ class WebRenderApp(QApplication):
             if msg == "suspend_window":
                 if hasattr(self, "refresh_timer"):
                     self.refresh_timer.stop()
+                if self.myflix_profile is not None:
+                    self.window.browser.page().runJavaScript(
+                        "window.dispatchEvent(new Event('myflix-window-hidden'));"
+                    )
                 self.window.hide()
                 return
-            if msg == "resume_window":
+            if msg in ("resume_window", "resume_myflix_home"):
                 self._reveal_window()
                 if self.window.load_retries_exhausted:
                     self.window.load_retries_exhausted = False
@@ -216,7 +220,7 @@ class WebRenderApp(QApplication):
                     self.window._retry_load()
                 else:
                     self.window.browser.page().runJavaScript(
-                        "window.dispatchEvent(new Event('myflix-playback-return'));"
+                        ("window.dispatchEvent(new Event('myflix-channel-enter'));" if msg == "resume_myflix_home" else "window.dispatchEvent(new Event('myflix-playback-return'));")
                     )
                 if hasattr(self, "refresh_timer"):
                     self.refresh_timer.start()
@@ -239,7 +243,7 @@ class WebRenderApp(QApplication):
                 key_name = msg[4:]
                 if key_name not in {
                     "PageUp", "PageDown", "Enter", "Escape", "NavLeft", "NavRight",
-                    "Space", "Backspace", "Clear", *"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                    "Space", "Backspace", "Clear", "MediaStop", "MediaPlay", "MediaPause", *"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
                     *"0123456789",
                     "Apostrophe", "Comma", "Hyphen", "Period", "Slash",
                     "Colon", "Semicolon", "Question", "Exclamation",

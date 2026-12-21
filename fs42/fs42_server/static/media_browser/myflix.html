@@ -2,16 +2,19 @@
 <html lang="en">
 	<head>
 		<meta charset="UTF-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 		<title>Media Browser</title>
-		<link rel="stylesheet" href="media_browser.css?v=catalog-poll-settings" />
+		<link rel="stylesheet" href="media_browser.css?v=portrait-menu" />
 		<script src="../fs42_client.js?v=history-refresh"></script>
 	</head>
 	<body>
 		<main id="app" class="app" aria-busy="true">
 			<header class="topbar">
 				<div id="station-title" class="brand">MYFLIX</div>
-				<nav aria-label="Library sections">
+				<button id="library-menu-toggle" class="library-menu-toggle" type="button" aria-label="Library menu" aria-controls="library-navigation" aria-expanded="false">
+					<span aria-hidden="true"></span>
+				</button>
+				<nav id="library-navigation" aria-label="Library sections">
 					<button
 						class="nav-item active"
 						type="button"
@@ -86,6 +89,13 @@
 							</span>
 							<span class="category-switch" aria-hidden="true"></span>
 						</button>
+						<button id="settings-browser-playback" class="settings-show settings-category" type="button" role="switch" aria-checked="false" aria-labelledby="browser-playback-label" aria-describedby="browser-playback-description">
+							<span class="settings-option-label">
+								<span id="browser-playback-label">Browser Playback</span>
+								<span id="browser-playback-description" class="settings-option-description">Play supported videos in MyFlix. Turn off to use MPV.</span>
+							</span>
+							<span class="category-switch" aria-hidden="true"></span>
+						</button>
 					</section>
 					<section class="settings-group" aria-labelledby="settings-home-heading">
 						<h2 id="settings-home-heading">Home Screen</h2>
@@ -97,7 +107,7 @@
 						<button id="settings-movie-progress" class="settings-show settings-link" type="button">Movie Progress</button>
 					</section>
 					<section class="settings-group" aria-labelledby="settings-catalog-heading">
-						<h2 id="settings-catalog-heading">Catalog</h2>
+						<h2 id="settings-catalog-heading">Catalog Maintenance</h2>
 						<button id="settings-refresh-catalog" class="settings-show" type="button" aria-labelledby="refresh-catalog-label" aria-describedby="refresh-catalog-description">
 							<span class="settings-option-label">
 								<span id="refresh-catalog-label">Refresh Catalog</span>
@@ -110,22 +120,25 @@
 								<span id="clear-cache-description" class="settings-option-description">Deletes cached catalog and metadata. Keeps watch history.</span>
 							</span>
 						</button>
+						<progress id="catalog-progress" class="catalog-progress" aria-label="Catalog progress" hidden></progress>
+						<p id="catalog-status" role="status" hidden></p>
+					</section>
+					<section class="settings-group" aria-labelledby="settings-refresh-heading">
+						<h2 id="settings-refresh-heading">Advanced Refresh Settings</h2>
 						<label class="catalog-poll-option" for="catalog-threads">
 							<span class="settings-option-label">
-								<span>Threads</span>
-								<span class="settings-option-description">Parallel workers for catalog refresh and status checks. Set to 1 to run each sequentially.</span>
+								<span>Refresh Threads</span>
+								<span class="settings-option-description">Controls how many refresh tasks and status requests can run in parallel. Set to 1 for sequential checks.</span>
 							</span>
 							<input id="catalog-threads" type="number" min="1" max="8" step="1" value="4" />
 						</label>
 						<label class="catalog-poll-option" for="catalog-pause">
 							<span class="settings-option-label">
-								<span>Pause (ms)</span>
-								<span class="settings-option-description">Wait between rounds. Set to 0 to start the next round immediately.</span>
+								<span>Status Check Pause (ms)</span>
+								<span class="settings-option-description">Wait between rounds of status requests. Set to 0 for no pause.</span>
 							</span>
 							<input id="catalog-pause" type="number" min="0" max="5000" step="1" value="0" />
 						</label>
-						<progress id="catalog-progress" class="catalog-progress" aria-label="Catalog progress" hidden></progress>
-						<p id="catalog-status" role="status" hidden></p>
 					</section>
 				</div>
 				<section id="settings-progress" class="settings-panel" aria-labelledby="settings-progress-title" hidden>
@@ -204,6 +217,17 @@
 			</section>
 		</div>
 
+		<section id="browser-player" class="browser-player" role="dialog" aria-modal="true" aria-labelledby="browser-video-title" hidden>
+			<div class="browser-player-header">
+				<h2 id="browser-video-title"></h2>
+				<div class="browser-player-actions">
+					<button id="browser-fullscreen" class="details-play" type="button" hidden>Fullscreen</button>
+					<button id="browser-stop" class="details-play" type="button">Stop</button>
+				</div>
+			</div>
+			<video id="browser-video" controls playsinline tabindex="0" aria-labelledby="browser-video-title"></video>
+			<p id="browser-video-status" role="status" hidden></p>
+		</section>
 		<div id="autoplay-countdown" class="autoplay-countdown" role="dialog" aria-modal="true" aria-labelledby="autoplay-time" hidden>
 			<div class="autoplay-card">
 				<h2 id="autoplay-time"></h2>
@@ -217,6 +241,6 @@
 			<span class="loading-spinner" aria-hidden="true"></span>
 			<span class="visually-hidden">Loading your library…</span>
 		</div>
-		<script src="media_browser.js?v=catalog-refresh-workers"></script>
+		<script src="media_browser.js?v=portrait-menu"></script>
 	</body>
 </html>
