@@ -13,33 +13,31 @@
 			href="https://unpkg.com/purecss@3.0.0/build/grids-responsive-min.css"
 		/>
 		<link rel="stylesheet" id="theme-css" href="/static/themes/default.css" />
-		<link rel="stylesheet" href="/static/catalog_directory_manager.css" />
+		<link rel="stylesheet" href="/static/catalog_directory_manager.css?v=repair-search" />
 	</head>
 	<body>
 		<main class="cdm-page">
-			<h1>Catalog Directory Manager</h1>
-			<p class="cdm-intro">
-				Browse media on a mounted drive and organize links inside
-				<code>catalog/</code>.
-			</p>
+			<header class="cdm-page-header">
+				<h1>Catalog Directory Manager</h1>
+				<div class="cdm-view-control">
+					<label for="view-layout">Layout</label>
+					<select id="view-layout" class="pure-input">
+						<option value="stacked">Stacked</option>
+						<option value="side-by-side">Side by side</option>
+					</select>
+				</div>
+			</header>
 			<div
 				id="cdm-message"
 				class="cdm-message"
 				role="status"
 				aria-live="polite"
 			></div>
-			<div class="cdm-view-control">
-				<label for="view-layout">Browser layout</label
-				><select id="view-layout" class="pure-input">
-					<option value="stacked">Top / Bottom</option>
-					<option value="side-by-side">Side-by-side</option>
-				</select>
-			</div>
 			<div id="cdm-workspace" class="cdm-workspace stacked">
-				<section class="cdm-source cdm-panel">
+				<section class="cdm-source cdm-panel" aria-labelledby="source-heading">
 					<div class="cdm-panel-heading">
 						<div>
-							<h2>Mounted drive</h2>
+							<h2 id="source-heading">Source files</h2>
 							<div id="source-path" class="cdm-path">Choose a drive</div>
 						</div>
 						<label
@@ -47,112 +45,106 @@
 							<select id="drive-select" class="pure-input"></select
 						></label>
 					</div>
-					<div class="tmdb-tools">
+					<div class="cdm-browser-tools" role="group" aria-label="Source folder navigation">
+						<button id="source-up" class="pure-button" aria-label="Go up one source folder">Up</button>
+						<button id="source-refresh" class="pure-button" aria-label="Refresh source files">Refresh</button>
+					</div>
+					<div class="cdm-selection-bar">
+						<span id="source-selection" role="status">No media selected</span>
+						<div class="cdm-selection-tools" role="group" aria-label="Select source files">
+							<button id="source-select-all" type="button" class="pure-button">Select all</button>
+							<button id="source-select-all-files" type="button" class="pure-button"
+								title="Select media files in this folder and its subfolders" disabled>
+								Select files recursively
+							</button>
+							<button id="source-deselect-all" type="button" class="pure-button" disabled>Clear selection</button>
+							<button id="normalize-tmdb" type="button" class="pure-button" disabled>Normalize Naming</button>
+						</div>
+					</div>
+					<div id="normalize-status" class="cdm-normalize-status" hidden>
+						<label id="normalize-progress-label" for="normalize-progress" role="status"></label>
+						<progress id="normalize-progress" max="1" value="0"></progress>
+					</div>
+					<div id="source-list" class="cdm-list"></div>
+					<div class="cdm-panel-actions" role="group" aria-label="Source file tools">
 						<button
 							id="check-tmdb"
 							class="pure-button"
 							title="Match this TV show directory and create missing tvshow.nfo and poster.jpg files"
 						>
-							Download MovieDB Info
+							Download TV show metadata
 						</button>
-						<button
-							id="normalize-tmdb"
-							type="button"
-							class="pure-button"
-							disabled
-						>
-							Normalize Naming
-						</button>
+						<button id="export-to-drive" class="pure-button">Export links to this folder</button>
 					</div>
-					<div id="normalize-status" class="cdm-normalize-status" hidden>
-						<label
-							id="normalize-progress-label"
-							for="normalize-progress"
-							role="status"
-						></label>
-						<progress id="normalize-progress" max="1" value="0"></progress>
-					</div>
-					<div class="cdm-browser-tools">
-						<button id="source-up" class="pure-button">Up</button
-						><button id="source-refresh" class="pure-button">Refresh</button
-						><button id="export-to-drive" class="pure-button">
-							Export links here</button
-						><span id="source-selection">No media selected</span>
-						<div class="cdm-selection-tools">
-							<button id="source-select-all" type="button" class="pure-button">
-								Select all
-							</button>
-							<button
-								id="source-select-all-files"
-								type="button"
-								class="pure-button"
-								title="Select media files in this folder and its subfolders"
-								disabled
-							>
-								Select All Files
-							</button>
-							<button
-								id="source-deselect-all"
-								type="button"
-								class="pure-button"
-								disabled
-							>
-								Clear Selection
-							</button>
-						</div>
-					</div>
-					<div id="source-list" class="cdm-list"></div>
 				</section>
 				<div class="cdm-link-action">
-					<button id="clear-selection" class="pure-button" disabled>
-						Clear selection</button
-					><button
+					<button
 						id="create-link"
 						class="pure-button pure-button-primary"
 						disabled
 					>
-						Create link in catalog →
+						Create links in catalog
 					</button>
 				</div>
-				<section class="cdm-catalog cdm-panel">
+				<section class="cdm-catalog cdm-panel" aria-labelledby="catalog-heading">
 					<div class="cdm-panel-heading">
 						<div>
-							<h2>Catalog</h2>
+							<h2 id="catalog-heading">Catalog links</h2>
 							<div id="catalog-path" class="cdm-path">catalog/</div>
 						</div>
-						<div class="cdm-heading-actions">
-							<button
-								id="create-station"
-								class="pure-button pure-button-primary"
-								title="Create a station using this catalog directory"
-							>
-								Create Station
-							</button>
-							<button id="new-folder" class="pure-button pure-button-primary">
-								New folder</button
-							><button id="export-links" class="pure-button">
-								Export links</button
-							><button id="import-links" class="pure-button">
-								Import links</button
-							><input
-								id="import-links-file"
-								type="file"
-								accept=".json,application/json"
-								hidden
-							/><button id="catalog-refresh" class="pure-button">
-								Refresh
-							</button>
-						</div>
 					</div>
-					<div class="cdm-browser-tools">
-						<button id="catalog-up" class="pure-button">Up</button
-						><span
-							>Folders open on click. Links point to media on the mounted
-							drive.</span
-						>
+					<div class="cdm-browser-tools" role="group" aria-label="Catalog folder navigation">
+						<button id="catalog-up" class="pure-button" aria-label="Go up one catalog folder">Up</button>
+						<button id="catalog-refresh" class="pure-button" aria-label="Refresh catalog links">Refresh</button>
+						<button id="new-folder" class="pure-button">New folder</button>
+						<button id="view-broken-links" type="button" class="pure-button">Fix Broken Links</button>
 					</div>
 					<div id="catalog-list" class="cdm-list"></div>
+					<div class="cdm-panel-actions" role="group" aria-label="Catalog tools">
+						<button id="import-links" class="pure-button">Import links</button>
+						<button id="export-links" class="pure-button">Export links</button>
+						<input id="import-links-file" type="file" accept=".json,application/json" hidden />
+						<button id="create-station" class="pure-button"
+							title="Create a station using this catalog directory">Create station</button>
+					</div>
 				</section>
+				<dialog id="broken-links-dialog" aria-labelledby="broken-links-title">
+					<h2 id="broken-links-title">Broken catalog links</h2>
+					<p id="broken-links-status" role="status"></p>
+					<ul id="broken-links-list" class="cdm-broken-links-list"></ul>
+					<form id="repair-link-form" class="cdm-link-repair" hidden>
+						<h3 id="repair-link-title"></h3>
+						<label for="repair-link-drive">Target drive</label>
+						<select id="repair-link-drive" required></select>
+						<label for="repair-link-path">New target path relative to the drive</label>
+						<div class="cdm-repair-target">
+							<input id="repair-link-path" type="text" placeholder="Movies/Example (2020).mp4" required />
+							<button id="browse-repair-target" class="pure-button" type="button">Browse</button>
+						</div>
+						<button id="save-link-repair" class="pure-button pure-button-primary" type="submit">Repair link</button>
+					</form>
+					<div class="cdm-modal-actions">
+						<button id="refresh-broken-links" class="pure-button" type="button">Refresh scan</button>
+						<form method="dialog"><button class="pure-button" autofocus>Close</button></form>
+					</div>
+				</dialog>
+				<dialog id="repair-target-dialog" aria-labelledby="repair-target-title">
+					<h2 id="repair-target-title">Choose a replacement target</h2>
+					<p id="repair-target-location" class="cdm-path"></p>
+					<div class="cdm-browser-tools">
+						<button id="repair-target-up" class="pure-button" type="button">Up</button>
+						<button id="repair-target-use-folder" class="pure-button" type="button">Use this folder</button>
+					</div>
+					<label class="cdm-repair-search">
+						Search this folder and subfolders
+						<input id="repair-target-search" type="search" placeholder="File or folder name" aria-controls="repair-target-list" autocomplete="off" disabled />
+					</label>
+					<p id="repair-target-status" role="status"></p>
+					<ul id="repair-target-list" class="cdm-broken-links-list"></ul>
+					<form method="dialog" class="cdm-modal-actions">
+						<button class="pure-button">Cancel</button>
+					</form>
+				</dialog>
 				<dialog id="normalize-preview" aria-labelledby="normalize-title">
 					<form method="dialog">
 						<h2 id="normalize-title">Confirm TMDB renames</h2>
@@ -163,6 +155,9 @@
 							<table aria-label="Proposed filename changes">
 								<thead>
 									<tr>
+										<th scope="col" class="normalize-select">
+											<input id="normalize-select-all" type="checkbox" aria-label="Select all proposed renames">
+										</th>
 										<th scope="col">Before</th>
 										<th scope="col">After</th>
 									</tr>
@@ -178,8 +173,8 @@
 							<button class="pure-button" value="cancel" autofocus>
 								Cancel
 							</button>
-							<button class="pure-button pure-button-primary" value="rename">
-								Rename
+							<button id="normalize-confirm" class="pure-button pure-button-primary" value="rename" disabled>
+								Rename selected
 							</button>
 						</div>
 					</form>
@@ -479,7 +474,7 @@
 										const folder = entry.type === 'directory';
 										const detail =
 											entry.type === 'link'
-												? ` → ${entry.target}`
+												? `${entry.broken ? 'Broken link →' : '→'} ${entry.target}`
 												: entry.type === 'file'
 													? 'File'
 													: 'Folder';
@@ -576,7 +571,6 @@
 						? `${count} item${count === 1 ? '' : 's'} selected`
 						: 'No media selected';
 					$('create-link').disabled = count === 0;
-					$('clear-selection').disabled = count === 0;
 					$('source-deselect-all').disabled =
 						count === 0 && !state.sourceFilesScan;
 					$('normalize-tmdb').disabled =
@@ -589,8 +583,8 @@
 					$('source-select-all-files').disabled =
 						!state.mount || Boolean(state.sourceFilesScan);
 					$('create-link').textContent = count
-						? `Create ${count} link${count === 1 ? '' : 's'} in catalog →`
-						: 'Create link in catalog →';
+						? `Create ${count} link${count === 1 ? '' : 's'} in catalog`
+						: 'Create links in catalog';
 				}
 				function clearSourceSelection() {
 					if (state.sourceFilesScan) message('');
@@ -616,7 +610,6 @@
 					clearSourceSelection();
 					loadSource();
 				}
-				$('clear-selection').onclick = deselectAllSources;
 				$('source-deselect-all').onclick = deselectAllSources;
 				$('source-up').onclick = () => {
 					const parts = state.sourcePath.split('/');
@@ -800,13 +793,15 @@
 							const index = next++;
 							const path = paths[index];
 							try {
-								const { name, token } = await window.fs42Api.post(
+								const preview = await window.fs42Api.post(
 									'catalog-directory/tmdb/normalize/preview',
 									{ mount, path },
 								);
-								const destination =
-									path.slice(0, path.lastIndexOf('/') + 1) + name;
-								previews[index] = { path, name, destination, token };
+								const folder = path.slice(0, path.lastIndexOf('/') + 1);
+								const options = (preview.options || [preview]).map(({ name, token, differences = [] }) => ({
+									path, name, token, differences, destination: folder + name,
+								}));
+								previews[index] = { path, options, requiresChoice: preview.requires_choice };
 							} catch (error) {
 								previews[index] = {
 									problem: `${path} — ${error.detail || error.message}`,
@@ -845,17 +840,29 @@
 					let unchanged = 0;
 					let renamed = 0;
 					let linksUpdated = 0;
+					let notSelected = 0;
 					try {
 						for (const preview of await previewRenames(mount, paths)) {
 							if (preview.problem) problems.push(preview.problem);
-							else if (preview.destination === preview.path) unchanged++;
+							else if (preview.options.every(({ destination }) => destination === preview.path)) unchanged++;
 							else changes.push(preview);
 						}
 						if (changes.length) {
 							const preview = $('normalize-preview');
+							const selectAll = $('normalize-select-all');
+							const confirm = $('normalize-confirm');
+							const choices = [];
 							$('normalize-changes').replaceChildren(
-								...changes.map(({ path, name }) => {
+								...changes.map(({ path, options, requiresChoice }) => {
 									const row = document.createElement('tr');
+									const selection = row.insertCell();
+									selection.className = 'normalize-select';
+									const checkbox = document.createElement('input');
+									checkbox.type = 'checkbox';
+									checkbox.setAttribute('aria-label', `Rename ${path}`);
+									selection.append(checkbox);
+									const choice = { checkbox, option: options.length === 1 && !requiresChoice ? options[0] : null };
+									choices.push(choice);
 									const slash = path.lastIndexOf('/');
 									const before = row.insertCell();
 									before.textContent = path.slice(slash + 1);
@@ -864,10 +871,49 @@
 										folder.textContent = path.slice(0, slash + 1);
 										before.append(folder);
 									}
-									row.insertCell().textContent = name;
+									const after = row.insertCell();
+									if (choice.option) {
+										after.textContent = choice.option.name;
+									} else {
+										const select = document.createElement('select');
+										select.className = 'normalize-name-options';
+										select.setAttribute('aria-label', `New filename for ${path}`);
+										select.add(new Option('Choose a filename', ''));
+										for (const [index, option] of options.entries()) {
+											const flags = [...option.differences];
+											if (option.destination === path) flags.push('Keep current');
+											const label = [option.name, ...flags].join(' — ');
+											select.add(new Option(label, String(index)));
+										}
+										checkbox.disabled = true;
+										select.onchange = () => {
+											choice.option = select.value === '' ? null : options[Number(select.value)];
+											checkbox.checked = false;
+											checkbox.disabled = !choice.option || choice.option.destination === path;
+											updateRenameSelection();
+										};
+										after.append(select);
+									}
 									return row;
 								}),
 							);
+							const updateRenameSelection = () => {
+								const available = choices.filter(({ checkbox }) => !checkbox.disabled);
+								const count = available.filter(({ checkbox }) => checkbox.checked).length;
+								selectAll.disabled = available.length === 0;
+								selectAll.checked = count > 0 && count === available.length;
+								selectAll.indeterminate = count > 0 && !selectAll.checked;
+								confirm.disabled = count === 0;
+								confirm.textContent = count ? `Rename selected (${count})` : 'Rename selected';
+							};
+							for (const { checkbox } of choices) checkbox.onchange = updateRenameSelection;
+							selectAll.onchange = () => {
+								for (const { checkbox } of choices) {
+									if (!checkbox.disabled) checkbox.checked = selectAll.checked;
+								}
+								updateRenameSelection();
+							};
+							updateRenameSelection();
 							$('normalize-skipped').hidden = problems.length === 0;
 							$('normalize-skipped').open = false;
 							$('normalize-skipped-summary').textContent =
@@ -889,13 +935,17 @@
 								message('Naming normalization canceled.');
 								return;
 							}
+							const selectedChanges = choices.filter(({ checkbox }) => checkbox.checked && !checkbox.disabled)
+								.map(({ option }) => option);
+							if (!selectedChanges.length) return;
+							notSelected = changes.length - selectedChanges.length;
 							let processed = 0;
 							showNormalizeProgress(
 								'Renaming files',
 								processed,
-								changes.length,
+								selectedChanges.length,
 							);
-							for (const { path, name, destination, token } of changes) {
+							for (const { path, name, destination, token } of selectedChanges) {
 								try {
 									const result = await window.fs42Api.post(
 										'catalog-directory/tmdb/normalize',
@@ -910,7 +960,7 @@
 									showNormalizeProgress(
 										'Renaming files',
 										++processed,
-										changes.length,
+										selectedChanges.length,
 									);
 								}
 							}
@@ -920,7 +970,7 @@
 							]);
 						}
 						message(
-							`${renamed} renamed, ${linksUpdated} catalog links updated, ${unchanged} already normalized, ${problems.length} skipped.`,
+							`${renamed} renamed, ${linksUpdated} catalog links updated, ${unchanged} already normalized, ${problems.length} skipped.${notSelected ? ` ${notSelected} not selected.` : ''}`,
 							problems.length > 0,
 							problems,
 						);
@@ -955,6 +1005,200 @@
 					} catch (_) {}
 				};
 				$('catalog-refresh').onclick = loadCatalog;
+				const brokenLinksDialog = $('broken-links-dialog');
+				const repairForm = $('repair-link-form');
+				const brokenLinksStatus = $('broken-links-status');
+				const brokenLinksList = $('broken-links-list');
+				const repairDrive = $('repair-link-drive');
+				const repairPath = $('repair-link-path');
+				const repairTargetDialog = $('repair-target-dialog');
+				const browseRepairTarget = $('browse-repair-target');
+				const repairTargetUp = $('repair-target-up');
+				const repairTargetUseFolder = $('repair-target-use-folder');
+				const repairTargetList = $('repair-target-list');
+				const repairTargetStatus = $('repair-target-status');
+				const repairTargetSearch = $('repair-target-search');
+				let repairTargetEntries = [];
+				let repairTargetSearchTimer;
+				let repairTargetFolder = '';
+				let repairTargetRequest = 0;
+				let repairingLink = null;
+				let scanningBrokenLinks = false;
+				let savingLinkRepair = false;
+
+				function chooseBrokenLink(link) {
+					if (savingLinkRepair) return;
+					repairingLink = link;
+					$('repair-link-title').textContent = `Repair catalog/${link.path}`;
+					repairDrive.replaceChildren(...[...$('drive-select').options].map((option) => option.cloneNode(true)));
+					repairDrive.value = state.mount || repairDrive.options[0]?.value || '';
+					repairPath.value = state.selectedSources.size === 1 ? [...state.selectedSources][0] : '';
+					$('save-link-repair').disabled = !repairDrive.options.length;
+					browseRepairTarget.disabled = !repairDrive.value;
+					if (!repairDrive.options.length) brokenLinksStatus.textContent = 'Mount a drive to choose a replacement target.';
+					repairForm.hidden = false;
+					repairPath.focus();
+				}
+
+				function selectRepairTarget(path) {
+					repairPath.value = path;
+					repairTargetDialog.close();
+					$('save-link-repair').focus();
+				}
+
+				function renderRepairTargets(entries, showPaths = false, truncated = false) {
+					repairTargetStatus.textContent = entries.length
+						? (showPaths ? `${entries.length} matching item${entries.length === 1 ? '' : 's'}${truncated ? ' shown. Refine your search for more specific results.' : ''}` : '')
+						: (showPaths ? 'No files or folders match your search.' : 'No media files or subfolders here.');
+					repairTargetList.replaceChildren(...entries.map((entry) => {
+						const item = document.createElement('li');
+						const button = document.createElement('button');
+						const directory = entry.type === 'directory';
+						const target = entry.path;
+						const label = showPaths ? target : entry.name;
+						button.type = 'button';
+						button.className = 'pure-button';
+						button.textContent = label + (directory ? '/' : '');
+						button.setAttribute('aria-label', `${directory ? 'Open folder' : 'Select file'} ${label}`);
+						button.onclick = () => directory ? browseRepairFolder(target) : selectRepairTarget(target);
+						item.append(button);
+						return item;
+					}));
+				}
+
+				async function browseRepairFolder(path, initialQuery = '') {
+					clearTimeout(repairTargetSearchTimer);
+					const requestId = ++repairTargetRequest;
+					const mount = repairDrive.value;
+					repairTargetFolder = path;
+					$('repair-target-location').textContent = path ? `${mount}/${path}` : mount;
+					repairTargetUp.disabled = !path;
+					repairTargetUseFolder.disabled = true;
+					repairTargetSearch.value = initialQuery;
+					repairTargetSearch.disabled = true;
+					repairTargetEntries = [];
+					repairTargetList.replaceChildren();
+					repairTargetStatus.textContent = 'Loading folder…';
+					try {
+						const data = await window.fs42Api.get(queryPath('catalog-directory/source', { mount, path }));
+						if (requestId !== repairTargetRequest || !repairTargetDialog.open) return;
+						repairTargetFolder = data.path;
+						repairTargetUp.disabled = !data.path;
+						repairTargetUseFolder.disabled = !data.path;
+						repairTargetEntries = data.entries
+							.filter(({ type }) => type === 'directory' || type === 'media')
+							.map((entry) => ({ ...entry, path: join(data.path, entry.name) }));
+						repairTargetSearch.disabled = false;
+						if (initialQuery) searchRepairTargets(0);
+						else renderRepairTargets(repairTargetEntries);
+					} catch (error) {
+						if (requestId === repairTargetRequest && repairTargetDialog.open) {
+							repairTargetStatus.textContent = error.detail || error.message;
+						}
+					}
+				}
+
+				browseRepairTarget.onclick = () => {
+					if (!repairingLink || !repairDrive.value || savingLinkRepair) return;
+					const targetName = repairingLink.target.split(/[\\/]/).filter(Boolean).pop();
+					repairTargetDialog.showModal();
+					browseRepairFolder('', targetName || repairingLink.path.split('/').pop());
+				};
+				repairTargetUp.onclick = () => browseRepairFolder(repairTargetFolder.split('/').slice(0, -1).join('/'));
+				repairTargetUseFolder.onclick = () => selectRepairTarget(repairTargetFolder);
+				function searchRepairTargets(delay = 300) {
+					clearTimeout(repairTargetSearchTimer);
+					const requestId = ++repairTargetRequest;
+					const query = repairTargetSearch.value.trim();
+					if (!query) {
+						renderRepairTargets(repairTargetEntries);
+						return;
+					}
+					repairTargetList.replaceChildren();
+					repairTargetStatus.textContent = 'Searching subfolders…';
+					repairTargetSearchTimer = setTimeout(async () => {
+						if (!repairTargetDialog.open) return;
+						try {
+							const url = queryPath('catalog-directory/source/search', {
+								mount: repairDrive.value, path: repairTargetFolder, query,
+							});
+							const data = await window.fs42Api.get(url);
+							if (requestId === repairTargetRequest && repairTargetDialog.open) {
+								renderRepairTargets(data.entries, true, data.truncated);
+							}
+						} catch (error) {
+							if (requestId === repairTargetRequest && repairTargetDialog.open) {
+								repairTargetStatus.textContent = error.detail || error.message;
+							}
+						}
+					}, delay);
+				}
+				repairTargetSearch.oninput = () => searchRepairTargets();
+				repairDrive.onchange = () => {
+					repairPath.value = '';
+					browseRepairTarget.disabled = !repairDrive.value;
+				};
+
+				async function loadBrokenLinks() {
+					if (scanningBrokenLinks || savingLinkRepair) return;
+					scanningBrokenLinks = true;
+					repairForm.hidden = true;
+					repairingLink = null;
+					brokenLinksList.replaceChildren();
+					brokenLinksStatus.textContent = 'Scanning the catalog…';
+					try {
+						const { links } = await window.fs42Api.get('catalog-directory/broken-links');
+						brokenLinksStatus.textContent = links.length
+							? `${links.length} broken link${links.length === 1 ? '' : 's'}`
+							: 'No broken links found.';
+						for (const link of links) {
+							const item = document.createElement('li');
+							const title = document.createElement('strong');
+							title.textContent = `catalog/${link.path}`;
+							const target = document.createElement('small');
+							target.textContent = `Missing target: ${link.target}`;
+							const edit = document.createElement('button');
+							edit.type = 'button';
+							edit.className = 'pure-button';
+							edit.textContent = 'Edit target';
+							edit.setAttribute('aria-label', `Edit target for ${link.path}`);
+							edit.onclick = () => chooseBrokenLink(link);
+							item.append(title, target, edit);
+							brokenLinksList.append(item);
+						}
+					} catch (error) {
+						brokenLinksStatus.textContent = error.detail || error.message;
+					} finally {
+						scanningBrokenLinks = false;
+					}
+				}
+
+				$('view-broken-links').onclick = () => {
+					brokenLinksDialog.showModal();
+					loadBrokenLinks();
+				};
+				$('refresh-broken-links').onclick = loadBrokenLinks;
+				repairForm.onsubmit = async (event) => {
+					event.preventDefault();
+					if (!repairingLink || savingLinkRepair) return;
+					const button = $('save-link-repair');
+					savingLinkRepair = true;
+					button.disabled = true;
+					brokenLinksStatus.textContent = 'Repairing link…';
+					try {
+						const { path } = await window.fs42Api.post('catalog-directory/broken-links/repair', {
+							...repairingLink, mount: repairDrive.value, source_path: repairPath.value,
+						});
+						message(`Repaired catalog/${path}.`);
+						savingLinkRepair = false;
+						await Promise.all([loadBrokenLinks(), loadCatalog()]);
+					} catch (error) {
+						brokenLinksStatus.textContent = error.detail || error.message;
+					} finally {
+						savingLinkRepair = false;
+						button.disabled = !repairDrive.options.length;
+					}
+				};
 				$('export-links').onclick = async () => {
 					try {
 						const data = await request('get', 'catalog-directory/export');
