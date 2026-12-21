@@ -1,5 +1,5 @@
 from enum import Enum
-from math import isfinite
+from math import ceil, isfinite
 from urllib.parse import urlsplit
 import logging
 
@@ -881,7 +881,12 @@ class StationPlayer:
         try:
             self.mpv.keep_open = "yes"
             self.mpv.loop_file = "no"
-            for path in paths:
+            for index, path in enumerate(paths):
+                if index:
+                    outcome = self._wait_for_next_episode(path)
+                    if outcome is not None:
+                        self.stop_player()
+                        return outcome
                 self.stop_player()
                 outcome = self.play_and_wait(path, episode_station=station, start_seconds=start_seconds)
                 if outcome is not None:
@@ -892,6 +897,38 @@ class StationPlayer:
         finally:
             self.mpv.keep_open = keep_open
             self.mpv.loop_file = loop_file
+
+    def _wait_for_next_episode(self, path, seconds=5):
+        queue = self.web_queue if self.web_process and self.web_process.is_alive() else None
+        deadline = time.monotonic() + seconds
+        last_remaining = None
+        outcome = None
+        try:
+            while True:
+                response = self.input_check_fn()
+                if response:
+                    if response.status != PlayerState.SUCCESS:
+                        outcome = response
+                        break
+                    if response.payload in ("web_key:Enter", "web_key:Escape", "mpv_command:ppv_stop"):
+                        outcome = PlayerOutcome(PlayerState.SUCCESS)
+                        break
+                remaining = ceil(deadline - time.monotonic())
+                if remaining <= 0:
+                    break
+                if remaining != last_remaining:
+                    if queue is not None:
+                        queue.put({"command": "episode_countdown", "path": path, "seconds": remaining})
+                    else:
+                        self.show_text(f"Next episode in {remaining} · Stop to cancel", 1000)
+                    last_remaining = remaining
+                time.sleep(0.05)
+        finally:
+            if queue is not None:
+                queue.put({"command": "episode_countdown", "seconds": 0})
+                if outcome is None:
+                    queue.put("suspend_window")
+        return outcome
 
     def _record_episode(self, station, path, finished, position_seconds=0):
         try:

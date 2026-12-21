@@ -689,6 +689,73 @@ button {
 	font-size: clamp(1.1rem, 3vw, 2rem);
 }
 
+.settings-panel {
+	max-width: 52rem;
+	margin-inline: auto;
+}
+
+.settings-group + .settings-group {
+	margin-top: clamp(10px, 2vh, 24px);
+}
+
+.settings-group h2 {
+	margin: 0 0 4px;
+	color: #d0d0d0;
+	font-size: clamp(0.9rem, 1.7vw, 1.25rem);
+}
+
+.settings-menu .settings-show {
+	min-height: clamp(42px, 6vh, 65px);
+	padding: 8px 14px;
+	font-weight: 700;
+}
+
+.settings-link {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+}
+
+.settings-link::after,
+.settings-back::before {
+	content: '';
+	width: 0.55em;
+	height: 0.55em;
+	border: solid currentColor;
+	border-width: 0 2px 2px 0;
+}
+
+.settings-link::after {
+	transform: rotate(-45deg);
+	margin-inline-end: 3px;
+}
+
+.settings-back {
+	display: inline-flex;
+	gap: 10px;
+	align-items: center;
+	margin-bottom: 8px;
+}
+
+.settings-back::before {
+	transform: rotate(135deg);
+}
+
+.settings-option-label {
+	display: grid;
+	gap: 3px;
+}
+
+.settings-option-description {
+	color: #ddd;
+	font-size: 0.82em;
+	font-weight: 400;
+}
+
+.resolution-480i .library-settings {
+	inset-block-start: 36px;
+}
+
 .settings-shows {
 	max-height: 45vh;
 	overflow-y: auto;
@@ -708,11 +775,80 @@ button {
 	background: #333;
 }
 
+.settings-category {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.category-switch {
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	flex: 0 0 2.5rem;
+	height: 1.35rem;
+	padding: 2px;
+	border: 1px solid #aaa;
+	border-radius: 999px;
+	background: #454545;
+}
+
+.category-switch::before {
+	content: '';
+	width: 0.95rem;
+	height: 0.95rem;
+	border-radius: 50%;
+	background: #fff;
+}
+
+.settings-category[aria-checked="true"] .category-switch {
+	justify-content: flex-end;
+	background: #a30812;
+}
+
+.autoplay-countdown:not([hidden]) {
+	position: fixed;
+	inset: 0;
+	z-index: 80;
+	display: grid;
+	align-items: end;
+	justify-items: end;
+	padding: clamp(16px, 4vw, 64px);
+	background: rgb(0 0 0 / 55%);
+}
+
+.autoplay-card {
+	width: min(100%, 28rem);
+	padding: clamp(12px, 2vw, 24px);
+	border-radius: 6px;
+	background: #181818;
+}
+
+.autoplay-card h2,
+.autoplay-card p {
+	margin: 0 0 8px;
+}
+
+#autoplay-cancel {
+	margin-top: 8px;
+}
+
+#autoplay-cancel:focus {
+	outline: 2px solid #fff;
+	outline-offset: 3px;
+}
+
 .settings-actions button:disabled {
 	opacity: 0.5;
 }
 
-.settings-show:focus,
+.settings-show:focus {
+	background: #531a1d;
+	outline: 2px solid #fff;
+	outline-offset: -2px;
+}
+
 #details-start-over {
 	margin-inline-start: 6px;
 	background: #3a3a3a;

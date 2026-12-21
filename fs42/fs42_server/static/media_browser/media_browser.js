@@ -4,6 +4,10 @@
 	const params = new URLSearchParams(window.location.search);
 	const channelNumber = Number.parseInt(params.get('channel'), 10);
 	const resolution = params.get('resolution');
+	const continueCategory = { id: 'continue-watching', title: 'Continue Watching' };
+	const homeDisplayKey = `myflix-hidden-home-categories:${channelNumber}`;
+	const autoplayKey = `myflix-autoplay:${channelNumber}`;
+	const hiddenHomeCategories = loadHomeDisplay();
 	const app = document.getElementById('app');
 	if (resolution === '480i') {
 		app.classList.add('resolution-480i');
@@ -62,6 +66,24 @@
 	let detailItem = null;
 	let seasonIndex = 0;
 	let episodeIndex = 0;
+
+	function loadHomeDisplay() {
+		try {
+			const categories = JSON.parse(localStorage.getItem(homeDisplayKey));
+			return new Set(Array.isArray(categories) ? categories : []);
+		} catch (error) {
+			console.warn('Could not load Home display settings:', error);
+			return new Set();
+		}
+	}
+
+	function homeCategoryVisible(id) {
+		return !hiddenHomeCategories.has(id);
+	}
+
+	function movieGenreId(genre) {
+		return `genre-${genre.toLocaleLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+	}
 
 	function escapeHtml(value) {
 		return String(value ?? '')
@@ -275,6 +297,7 @@
 		tmdbGenresLoading = false;
 		allRows = addMovieGenreRows(allRows.filter((row) => !row.genreRail));
 		if (libraryFilter === 'all' && modal.hidden && !selecting) selectLibrary('all');
+		if (libraryFilter === 'settings' && !displayPanel.hidden) renderDisplayCategories();
 	}
 
 	function renderSkeletonRails() {
@@ -311,7 +334,8 @@
 			? railsElement.querySelector(`.rail[data-row="${firstShowIndex}"]`)
 			: null;
 		tmdbMovieGenres
-			.filter((genre) => !existingGenres.has(genre.toLocaleLowerCase()))
+			.filter((genre) => !existingGenres.has(genre.toLocaleLowerCase())
+				&& homeCategoryVisible(movieGenreId(genre)))
 			.forEach((genre) => {
 				const rail = document.createElement('section');
 				rail.className = 'rail tmdb-genre-skeleton';
@@ -379,7 +403,7 @@
 			});
 		const genreRows = Array.from(genreMap.entries())
 			.map(([key, genre]) => ({
-				id: `genre-${key.replace(/[^a-z0-9]+/g, '-')}`,
+				id: movieGenreId(key),
 				kind: 'movies',
 				genreRail: true,
 				title: genre.title,
@@ -413,7 +437,7 @@
 			return;
 		}
 		rows = allRows
-			.filter((row) => filter === 'all' || (row.kind === filter && !row.genreRail))
+			.filter((row) => filter === 'all' ? homeCategoryVisible(row.id) : (row.kind === filter && !row.genreRail))
 			.map((row) => {
 				if (!query) return row;
 				return {
@@ -424,7 +448,7 @@
 				};
 			})
 			.filter((row) => row.items.length);
-		if (filter === 'all') {
+		if (filter === 'all' && homeCategoryVisible(continueCategory.id)) {
 			const continueRow = continueWatchingRow();
 			if (continueRow.items.length) rows.unshift(continueRow);
 		}
@@ -436,19 +460,24 @@
 		message.hidden = true;
 		if (rows.length) {
 			renderSelection();
-		} else {
-			const empty = document.createElement('div');
-			empty.className = 'grid-empty';
-			empty.textContent = filter === 'movies' ? 'No movies found.' : 'No TV shows found.';
-			railsElement.appendChild(empty);
-			heroKicker.textContent = 'Library';
-			heroTitle.textContent = filter === 'movies' ? 'No movies found' : 'No TV shows found';
-			heroMeta.replaceChildren();
-			heroDescription.textContent = 'Choose another library section.';
-			heroAction.textContent = '';
-			heroAction.hidden = true;
-			setImage(heroArt, '');
-		}
+		} else renderEmptyLibrary(filter);
+	}
+
+	function renderEmptyLibrary(filter) {
+		const empty = document.createElement('div');
+		empty.className = 'grid-empty';
+		empty.textContent = {
+			movies: 'No movies found.',
+			shows: 'No TV shows found.',
+			all: 'No titles to display on Home. Choose categories in Settings → Display.',
+		}[filter];
+		railsElement.appendChild(empty);
+		heroKicker.textContent = 'Library';
+		heroTitle.textContent = filter === 'all' ? 'Home' : empty.textContent;
+		heroMeta.replaceChildren();
+		heroDescription.textContent = '';
+		heroAction.hidden = true;
+		setImage(heroArt, '');
 	}
 
 	function moveLibraryNavigation(step) {
@@ -567,7 +596,27 @@
 	const progressTitle = document.getElementById('settings-progress-title');
 	const showProgressButton = document.getElementById('settings-show-progress');
 	const movieProgressButton = document.getElementById('settings-movie-progress');
-	const progressButtons = [showProgressButton, movieProgressButton];
+	const displayButton = document.getElementById('settings-display');
+	const autoplaySwitch = document.getElementById('settings-autoplay');
+	const settingsMenuButtons = Array.from(settingsMenu.querySelectorAll('button'));
+	const countdown = document.getElementById('autoplay-countdown');
+	const countdownTime = document.getElementById('autoplay-time');
+	const countdownEpisode = document.getElementById('autoplay-episode');
+	const countdownCancel = document.getElementById('autoplay-cancel');
+	const countdownError = document.getElementById('autoplay-error');
+	let autoplayEnabled = true;
+	let focusBeforeCountdown = null;
+	try {
+		autoplayEnabled = localStorage.getItem(autoplayKey) !== 'off';
+	} catch (error) {
+		console.warn('Could not load the autoplay preference:', error);
+	}
+	autoplaySwitch.setAttribute('aria-checked', String(autoplayEnabled));
+	const displayPanel = document.getElementById('display-settings');
+	const displayBack = document.getElementById('display-back');
+	const displayCategories = document.getElementById('display-categories');
+	const displayStatus = document.getElementById('display-status');
+	let selectedSettingsButton = settingsMenuButtons[0];
 	const settingsBack = document.getElementById('settings-back');
 	const settingsList = document.getElementById('settings-progress-list');
 	const settingsActions = librarySettings.querySelector('.settings-actions');
@@ -797,13 +846,67 @@
 
 	function openSettingsMenu() {
 		progressPanel.hidden = true;
+		displayPanel.hidden = true;
 		settingsMenu.hidden = false;
-		(settingsKind === 'movies' ? movieProgressButton : showProgressButton).focus();
+		selectedSettingsButton.focus();
+	}
+
+	function renderDisplayCategories() {
+		const focusedId = displayCategories.contains(document.activeElement)
+			? document.activeElement.dataset.categoryId : null;
+		const scrollTop = displayCategories.scrollTop;
+		const categories = [continueCategory, ...allRows];
+		displayCategories.replaceChildren();
+		for (const category of categories) {
+			const button = document.createElement('button');
+			button.className = 'settings-show settings-category';
+			button.type = 'button';
+			button.dataset.categoryId = category.id;
+			button.setAttribute('role', 'switch');
+			const label = document.createElement('span');
+			label.textContent = category.title;
+			const state = document.createElement('span');
+			state.className = 'category-switch';
+			state.setAttribute('aria-hidden', 'true');
+			button.append(label, state);
+			const updateState = () => {
+				const visible = homeCategoryVisible(category.id);
+				button.setAttribute('aria-checked', String(visible));
+			};
+			updateState();
+			button.addEventListener('click', () => {
+				if (homeCategoryVisible(category.id)) hiddenHomeCategories.add(category.id);
+				else hiddenHomeCategories.delete(category.id);
+				updateState();
+				try {
+					localStorage.setItem(homeDisplayKey, JSON.stringify([...hiddenHomeCategories]));
+					displayStatus.hidden = true;
+				} catch (error) {
+					displayStatus.textContent = 'These choices could not be saved on this device.';
+					displayStatus.hidden = false;
+				}
+			});
+			displayCategories.appendChild(button);
+			if (category.id === focusedId) button.focus({ preventScroll: true });
+		}
+		displayCategories.scrollTop = scrollTop;
+	}
+
+	function openDisplaySettings() {
+		selectedSettingsButton = displayButton;
+		settingsMenu.hidden = true;
+		progressPanel.hidden = true;
+		displayPanel.hidden = false;
+		displayStatus.hidden = true;
+		renderDisplayCategories();
+		displayCategories.firstElementChild.focus();
 	}
 
 	async function openProgressSettings(kind) {
 		settingsKind = kind;
+		selectedSettingsButton = kind === 'movies' ? movieProgressButton : showProgressButton;
 		settingsMenu.hidden = true;
+		displayPanel.hidden = true;
 		progressPanel.hidden = false;
 		progressTitle.textContent = kind === 'movies' ? 'Movie Progress' : 'TV Show Progress';
 		settingsRestart.textContent = kind === 'movies' ? 'Restart Movie' : 'Restart Show';
@@ -930,17 +1033,17 @@
 				image_url: show.image_url || episode.image_url,
 			});
 		}
-		return { id: 'continue-watching', kind: 'continue', title: 'Continue Watching', items };
+		return { ...continueCategory, kind: 'continue', items };
 	}
 
 	function updateContinueWatchingRow() {
-		if (libraryFilter !== 'all' || !rows.length) return;
+		if (libraryFilter !== 'all' || !allRows.length || !homeCategoryVisible(continueCategory.id)) return;
 		const continueRow = continueWatchingRow();
-		if (rows[0].kind !== 'continue' && !continueRow.items.length) return;
+		if (rows[0]?.kind !== 'continue' && !continueRow.items.length) return;
 		const selectedRow = rows[rowIndex];
 		const selectedItem = currentItem();
 		let continueScroll = 0;
-		if (rows[0].kind === 'continue') {
+		if (rows[0]?.kind === 'continue') {
 			const previousRail = railsElement.querySelector('.rail[data-row="0"]');
 			continueScroll = previousRail?.querySelector('.card-strip').scrollLeft || 0;
 			rows.shift();
@@ -948,6 +1051,7 @@
 			previousRail?.remove();
 		}
 		if (continueRow.items.length) {
+			railsElement.querySelector('.grid-empty')?.remove();
 			rows.unshift(continueRow);
 			const selectedMedia = selectedItem?.show || selectedItem?.continueMedia;
 			const selectedIndex = continueRow.items.findIndex((item) => (item.show || item.continueMedia) === selectedMedia);
@@ -961,7 +1065,8 @@
 			rail.querySelectorAll('.media-card').forEach((card) => { card.dataset.row = index; });
 		});
 		rowIndex = Math.max(0, rows.indexOf(selectedRow));
-		renderSelection(false);
+		if (rows.length) renderSelection(false);
+		else renderEmptyLibrary('all');
 	}
 
 	async function playItem(item, show = openShow, resume = false) {
@@ -979,6 +1084,7 @@
 					library_id: show.library_id,
 					episode_paths: episodes.slice(episodes.indexOf(item)).map((episode) => episode.episode_path),
 					resume,
+					autoplay: autoplayEnabled,
 				});
 				selecting = false;
 				message.hidden = true;
@@ -999,6 +1105,38 @@
 			message.textContent = `Could not play ${item.title}: ${error.detail || error.message || 'Unknown error'}`;
 			message.classList.add('error');
 			selecting = false;
+		}
+	}
+
+	function showAutoplayCountdown({ detail }) {
+		if (detail.seconds <= 0) {
+			countdown.hidden = true;
+			focusBeforeCountdown?.focus({ preventScroll: true });
+			focusBeforeCountdown = null;
+			return;
+		}
+		if (countdown.hidden) {
+			focusBeforeCountdown = document.activeElement;
+			const episode = (openShow ? showEpisodes(openShow) : [])
+				.find((item) => item.history_path === detail.path);
+			countdownEpisode.textContent = episode?.title || detail.path.split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+			countdownCancel.disabled = false;
+			countdownError.hidden = true;
+			countdown.hidden = false;
+			countdownCancel.focus({ preventScroll: true });
+		}
+		countdownTime.textContent = `Next episode in ${detail.seconds}`;
+	}
+
+	async function cancelAutoplayCountdown() {
+		if (countdown.hidden || countdownCancel.disabled) return;
+		countdownCancel.disabled = true;
+		try {
+			await window.fs42Api.post('player/web/key/Escape', {});
+		} catch (error) {
+			countdownCancel.disabled = false;
+			countdownError.textContent = 'Could not cancel autoplay.';
+			countdownError.hidden = false;
 		}
 	}
 
@@ -1346,6 +1484,11 @@
 	}
 
 	document.addEventListener('keydown', (event) => {
+		if (!countdown.hidden) {
+			event.preventDefault();
+			if (event.key === 'Enter' || event.key === 'Escape') cancelAutoplayCountdown();
+			return;
+		}
 		const isSearchKey = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
 		const searchInput = librarySearches.get(libraryFilter)?.input;
 		if (searchInput && !openShow && !detailItem
@@ -1384,7 +1527,7 @@
 			resetHistoryConfirmation();
 			return;
 		}
-		if (libraryFilter === 'settings' && key === 'Escape' && !progressPanel.hidden) {
+		if (libraryFilter === 'settings' && key === 'Escape' && (!progressPanel.hidden || !displayPanel.hidden)) {
 			openSettingsMenu();
 			return;
 		}
@@ -1414,8 +1557,9 @@
 			else if (key === 'PageDown' || key === 'Escape') {
 				libraryNavActive = false;
 				if (libraryFilter === 'settings') {
-					if (progressPanel.hidden) openSettingsMenu();
-					else selectSettingsItem(settingsIndex);
+					if (!progressPanel.hidden) selectSettingsItem(settingsIndex);
+					else if (!displayPanel.hidden) displayCategories.firstElementChild.focus();
+					else openSettingsMenu();
 				}
 				else if (rows.length) renderSelection();
 				renderLibraryNavigation();
@@ -1424,13 +1568,33 @@
 		}
 		if (libraryFilter === 'settings') {
 			const action = document.activeElement;
-			if (progressPanel.hidden && key === 'Enter') {
-				(progressButtons.includes(action) ? action : showProgressButton).click();
-			} else if (progressPanel.hidden && (key === 'NavRight' || key === 'PageDown')) {
-				movieProgressButton.focus();
-			} else if (progressPanel.hidden && (key === 'NavLeft' || (key === 'PageUp' && action === movieProgressButton))) {
-				showProgressButton.focus();
-			} else if (action === settingsBack && key === 'Enter') {
+			if (!displayPanel.hidden) {
+				const choices = [displayBack, ...displayCategories.children];
+				const index = Math.max(0, choices.indexOf(action));
+				if (key === 'Enter') choices[index].click();
+				else if (key === 'PageUp' || key === 'PageDown') {
+					const next = Math.max(0, Math.min(index + (key === 'PageUp' ? -1 : 1), choices.length - 1));
+					choices[next].focus();
+				}
+				return;
+			}
+			if (!settingsMenu.hidden) {
+				const index = Math.max(0, settingsMenuButtons.indexOf(action));
+				const up = key === 'NavLeft' || key === 'PageUp';
+				const down = key === 'NavRight' || key === 'PageDown';
+				if (key === 'Enter') settingsMenuButtons[index].click();
+				else if (key === 'PageUp' && index === 0) {
+					libraryNavActive = true;
+					libraryNavIndex = libraryNavItems.findIndex((item) => item.dataset.libraryFilter === 'settings');
+					action.blur?.();
+					renderLibraryNavigation();
+				} else if (up || down) {
+					const next = Math.max(0, Math.min(index + (up ? -1 : 1), settingsMenuButtons.length - 1));
+					settingsMenuButtons[next].focus();
+				}
+				return;
+			}
+			if (action === settingsBack && key === 'Enter') {
 				openSettingsMenu();
 			} else if (action === settingsBack && key === 'PageDown') {
 				selectSettingsItem(0);
@@ -1441,7 +1605,7 @@
 					const delta = key === 'NavLeft' ? -1 : 1;
 					visible[visible.indexOf(action) + delta]?.focus();
 				} else if (key === 'PageUp' || key === 'PageDown') selectSettingsItem(settingsIndex);
-			} else if (key === 'PageUp' && (progressPanel.hidden || settingsIndex === 0)) {
+			} else if (key === 'PageUp' && settingsIndex === 0) {
 				libraryNavActive = true;
 				libraryNavIndex = libraryNavItems.findIndex((item) => item.dataset.libraryFilter === 'settings');
 				action.blur?.();
@@ -1517,7 +1681,20 @@
 	clearHistoryButton.addEventListener('blur', resetHistoryConfirmation);
 	showProgressButton.addEventListener('click', () => openProgressSettings('shows'));
 	movieProgressButton.addEventListener('click', () => openProgressSettings('movies'));
+	displayButton.addEventListener('click', openDisplaySettings);
+	displayBack.addEventListener('click', openSettingsMenu);
 	settingsBack.addEventListener('click', openSettingsMenu);
+	autoplaySwitch.addEventListener('click', () => {
+		autoplayEnabled = !autoplayEnabled;
+		autoplaySwitch.setAttribute('aria-checked', String(autoplayEnabled));
+		try {
+			localStorage.setItem(autoplayKey, autoplayEnabled ? 'on' : 'off');
+		} catch (error) {
+			console.warn('Could not save the autoplay preference:', error);
+		}
+	});
+	countdownCancel.addEventListener('click', cancelAutoplayCountdown);
+	window.addEventListener('myflix-episode-countdown', showAutoplayCountdown);
 	window.addEventListener('myflix-playback-return', restorePlaybackPage);
 	hero.addEventListener('dblclick', activateSelection);
 

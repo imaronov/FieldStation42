@@ -399,6 +399,7 @@ class EpisodePlaybackRequest(BaseModel):
     library_id: str
     episode_paths: list[str]
     resume: bool = False
+    autoplay: bool = True
 
 
 class MoviePlaybackRequest(BaseModel):
@@ -443,9 +444,10 @@ def clear_movie_history(channel_number: int, movie: MoviePlaybackRequest, progre
 def play_episodes(channel_number: int, playback: EpisodePlaybackRequest, request: Request):
     if not playback.episode_paths:
         raise HTTPException(status_code=400, detail="Select an episode to play")
+    episode_paths = playback.episode_paths if playback.autoplay else playback.episode_paths[:1]
     paths = [
         _library_video_path(channel_number, playback.library_id, path)
-        for path in playback.episode_paths
+        for path in episode_paths
     ]
     return _queue_media_playback(channel_number, paths, playback.resume, request)
 

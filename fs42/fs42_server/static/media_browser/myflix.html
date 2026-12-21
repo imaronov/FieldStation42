@@ -4,7 +4,7 @@
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<title>Media Browser</title>
-		<link rel="stylesheet" href="media_browser.css?v=show-search" />
+		<link rel="stylesheet" href="media_browser.css?v=grouped-settings" />
 		<script src="../fs42_client.js?v=history-refresh"></script>
 	</head>
 	<body>
@@ -75,13 +75,30 @@
 				aria-label="Movies and television shows"
 			></section>
 			<section id="library-settings" class="library-settings" aria-labelledby="settings-title" hidden>
-				<div id="settings-menu">
+				<div id="settings-menu" class="settings-panel settings-menu">
 					<h1 id="settings-title">Settings</h1>
-					<button id="settings-show-progress" class="settings-show" type="button">TV Show Progress</button>
-					<button id="settings-movie-progress" class="settings-show" type="button">Movie Progress</button>
+					<section class="settings-group" aria-labelledby="settings-playback-heading">
+						<h2 id="settings-playback-heading">Playback</h2>
+						<button id="settings-autoplay" class="settings-show settings-category" type="button" role="switch" aria-checked="true" aria-labelledby="settings-autoplay-label" aria-describedby="settings-autoplay-description">
+							<span class="settings-option-label">
+								<span id="settings-autoplay-label">Autoplay Next Episode</span>
+								<span id="settings-autoplay-description" class="settings-option-description">Start the next episode after a 5-second countdown.</span>
+							</span>
+							<span class="category-switch" aria-hidden="true"></span>
+						</button>
+					</section>
+					<section class="settings-group" aria-labelledby="settings-home-heading">
+						<h2 id="settings-home-heading">Home Screen</h2>
+						<button id="settings-display" class="settings-show settings-link" type="button">Display on Home Screen</button>
+					</section>
+					<section class="settings-group" aria-labelledby="settings-history-heading">
+						<h2 id="settings-history-heading">Watch History</h2>
+						<button id="settings-show-progress" class="settings-show settings-link" type="button">TV Show Progress</button>
+						<button id="settings-movie-progress" class="settings-show settings-link" type="button">Movie Progress</button>
+					</section>
 				</div>
-				<section id="settings-progress" aria-labelledby="settings-progress-title" hidden>
-					<button id="settings-back" class="nav-item" type="button">Back to Settings</button>
+				<section id="settings-progress" class="settings-panel" aria-labelledby="settings-progress-title" hidden>
+					<button id="settings-back" class="nav-item settings-back" type="button">Back to Settings</button>
 					<h1 id="settings-progress-title">TV Show Progress</h1>
 					<div id="settings-progress-list" class="settings-shows"></div>
 					<div class="settings-actions" hidden>
@@ -90,6 +107,12 @@
 						<button id="settings-clear-history" class="details-play" type="button">Clear Watch History</button>
 					</div>
 					<p id="history-status" role="status" hidden></p>
+				</section>
+				<section id="display-settings" class="settings-panel" aria-labelledby="display-settings-title" hidden>
+					<button id="display-back" class="nav-item settings-back" type="button">Back to Settings</button>
+					<h1 id="display-settings-title">Home Categories</h1>
+					<div id="display-categories" class="settings-shows"></div>
+					<p id="display-status" role="status" hidden></p>
 				</section>
 			</section>
 		</main>
@@ -150,11 +173,19 @@
 			</section>
 		</div>
 
+		<div id="autoplay-countdown" class="autoplay-countdown" role="dialog" aria-modal="true" aria-labelledby="autoplay-time" hidden>
+			<div class="autoplay-card">
+				<h2 id="autoplay-time"></h2>
+				<p id="autoplay-episode"></p>
+				<button id="autoplay-cancel" class="details-play" type="button">Cancel</button>
+				<p id="autoplay-error" role="status" hidden></p>
+			</div>
+		</div>
 		<div id="message" class="message loading" role="status">
 			<div id="loading-station-name" class="loading-station-name"></div>
 			<span class="loading-spinner" aria-hidden="true"></span>
 			<span class="visually-hidden">Loading your library…</span>
 		</div>
-		<script src="media_browser.js?v=search-result-navigation"></script>
+		<script src="media_browser.js?v=grouped-settings"></script>
 	</body>
 </html>

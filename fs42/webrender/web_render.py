@@ -1,3 +1,4 @@
+import json
 import signal
 from urllib.parse import urlsplit
 from PySide6.QtCore import QUrl, QTimer, Qt
@@ -182,22 +183,33 @@ class WebRenderApp(QApplication):
             self.refresh_timer.timeout.connect(self.window.browser.reload)
             self.refresh_timer.start(int(user_conf["refresh_interval"] * 1000))
 
+    def _reveal_window(self):
+        if self.fullscreen:
+            self.window.showFullScreen()
+        else:
+            self.window.show()
+        self.window.raise_()
+        self.window.activateWindow()
+
     def tick(self):
         if self.queue and self.queue.qsize() > 0:
             msg = self.queue.get_nowait()
             print(f"WebRender received message: {msg}")
+            if isinstance(msg, dict) and msg.get("command") == "episode_countdown":
+                if msg["seconds"] and self.window.isHidden():
+                    self._reveal_window()
+                detail = json.dumps({"path": msg.get("path"), "seconds": msg["seconds"]})
+                self.window.browser.page().runJavaScript(
+                    f"window.dispatchEvent(new CustomEvent('myflix-episode-countdown', {{detail: {detail}}}));"
+                )
+                return
             if msg == "suspend_window":
                 if hasattr(self, "refresh_timer"):
                     self.refresh_timer.stop()
                 self.window.hide()
                 return
             if msg == "resume_window":
-                if self.fullscreen:
-                    self.window.showFullScreen()
-                else:
-                    self.window.show()
-                self.window.raise_()
-                self.window.activateWindow()
+                self._reveal_window()
                 if self.window.load_retries_exhausted:
                     self.window.load_retries_exhausted = False
                     self.window.retry_count = 0
