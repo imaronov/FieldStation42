@@ -1,8 +1,12 @@
+import json
 import signal
+from urllib.parse import urlsplit
 from PySide6.QtCore import QUrl, QTimer, Qt
 from PySide6.QtWidgets import QApplication, QMainWindow
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWebEngineCore import QWebEngineSettings, QWebEngineUrlRequestInterceptor
+from PySide6.QtWebEngineCore import (
+    QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
+)
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -22,9 +26,11 @@ class ApiKeyInterceptor(QWebEngineUrlRequestInterceptor):
 
 
 class WebRender(QMainWindow):
-    def __init__(self):
+    def __init__(self, profile=None):
         super().__init__()
         self.browser = QWebEngineView()
+        if profile is not None:
+            self.browser.setPage(QWebEnginePage(profile, self.browser))
 
         # Configure QWebEngineSettings to enable autoplay
         settings = self.browser.settings()
@@ -57,11 +63,13 @@ class WebRender(QMainWindow):
         self.retry_count = 0
         self.max_retries = 3
         self.retry_delay = 2000  # 2 seconds in milliseconds
+        self.load_retries_exhausted = False
 
     def navigate(self, URL: str):
         # Initialize retry tracking for new URL
         self.current_url = URL
         self.retry_count = 0
+        self.load_retries_exhausted = False
         print(f"WebRender navigating to: {URL}")
 
         self.browser.setUrl(QUrl(URL))
@@ -113,6 +121,7 @@ class WebRender(QMainWindow):
                 # Schedule retry after delay
                 QTimer.singleShot(self.retry_delay, self._retry_load)
             else:
+                self.load_retries_exhausted = True
                 print(f"WebRender load failed for: {self.current_url} after {self.max_retries} retries, giving up.")
 
 class WebRenderApp(QApplication):
@@ -121,10 +130,16 @@ class WebRenderApp(QApplication):
 
         self.queue = queue
 
-        self.window = WebRender()
+        path = urlsplit(user_conf.get("url") or user_conf.get("web_url") or "").path
+        self.myflix_profile = (
+            QWebEngineProfile("FieldStation42-MyFlix", self)
+            if path == "/static/media_browser/myflix.html" else None
+        )
+        self.window = WebRender(self.myflix_profile)
 
         # Set window properties
-        if "width" in user_conf and "height" in user_conf:
+        self.fullscreen = "width" not in user_conf or "height" not in user_conf
+        if not self.fullscreen:
             # Use specified dimensions
             width = user_conf["width"]
             height = user_conf["height"]
@@ -168,10 +183,48 @@ class WebRenderApp(QApplication):
             self.refresh_timer.timeout.connect(self.window.browser.reload)
             self.refresh_timer.start(int(user_conf["refresh_interval"] * 1000))
 
+    def _reveal_window(self):
+        if self.fullscreen:
+            self.window.showFullScreen()
+        else:
+            self.window.show()
+        self.window.raise_()
+        self.window.activateWindow()
+
     def tick(self):
         if self.queue and self.queue.qsize() > 0:
             msg = self.queue.get_nowait()
             print(f"WebRender received message: {msg}")
+            if isinstance(msg, dict) and msg.get("command") == "episode_countdown":
+                if msg["seconds"] and self.window.isHidden():
+                    self._reveal_window()
+                detail = json.dumps({"path": msg.get("path"), "seconds": msg["seconds"]})
+                self.window.browser.page().runJavaScript(
+                    f"window.dispatchEvent(new CustomEvent('myflix-episode-countdown', {{detail: {detail}}}));"
+                )
+                return
+            if msg == "suspend_window":
+                if hasattr(self, "refresh_timer"):
+                    self.refresh_timer.stop()
+                if self.myflix_profile is not None:
+                    self.window.browser.page().runJavaScript(
+                        "window.dispatchEvent(new Event('myflix-window-hidden'));"
+                    )
+                self.window.hide()
+                return
+            if msg in ("resume_window", "resume_myflix_home"):
+                self._reveal_window()
+                if self.window.load_retries_exhausted:
+                    self.window.load_retries_exhausted = False
+                    self.window.retry_count = 0
+                    self.window._retry_load()
+                else:
+                    self.window.browser.page().runJavaScript(
+                        ("window.dispatchEvent(new Event('myflix-channel-enter'));" if msg == "resume_myflix_home" else "window.dispatchEvent(new Event('myflix-playback-return'));")
+                    )
+                if hasattr(self, "refresh_timer"):
+                    self.refresh_timer.start()
+                return
             # Handle queue messages similar to GuideApp
             if hasattr(msg, 'hide_window') or msg == "hide_window":
                 print("WebRender window is shutting down now.")
@@ -190,7 +243,7 @@ class WebRenderApp(QApplication):
                 key_name = msg[4:]
                 if key_name not in {
                     "PageUp", "PageDown", "Enter", "Escape", "NavLeft", "NavRight",
-                    "Space", "Backspace", "Clear", *"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                    "Space", "Backspace", "Clear", "MediaStop", "MediaPlay", "MediaPause", *"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
                     *"0123456789",
                     "Apostrophe", "Comma", "Hyphen", "Period", "Slash",
                     "Colon", "Semicolon", "Question", "Exclamation",

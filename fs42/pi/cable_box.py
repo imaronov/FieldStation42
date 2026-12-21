@@ -38,12 +38,9 @@ KEEP_RUNNING = {"fs42-cable-box.service", "fs42-remote-controller.service", "fs4
 TICK = 0.02
 POLL_INTERVAL = 0.1
 REFRESH_INTERVAL = 1.0
-<<<<<<< HEAD
 LED_PWM_HZ = 500
 DEFAULT_LED_BRIGHTNESS = 50
-=======
 MUTE_SOCKET_FILE = "runtime/mute.socket"
->>>>>>> main
 
 
 def load_pinout():
