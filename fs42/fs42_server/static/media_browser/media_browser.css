@@ -299,6 +299,16 @@ button {
 	white-space: nowrap;
 }
 
+.card-episode {
+	color: #ddd;
+	font-weight: 600;
+}
+
+.card-label .episode-progress {
+	flex-basis: auto;
+	max-width: none;
+}
+
 .card-tmdb {
 	color: #f5c518;
 	font-size: 0.78em;
@@ -422,7 +432,7 @@ button {
 	background: #141414;
 }
 
-.movie-grid-view .rails {
+.search-grid-view .rails {
 	inset: calc(clamp(52px, 6.5vh, 76px) + clamp(58px, 7vh, 72px)) 0 0;
 }
 
@@ -592,6 +602,7 @@ button {
 }
 
 .details-season-episode-title {
+	display: block;
 	overflow: hidden;
 	font-weight: 700;
 	text-overflow: ellipsis;
@@ -702,6 +713,15 @@ button {
 }
 
 .settings-show:focus,
+#details-start-over {
+	margin-inline-start: 6px;
+	background: #3a3a3a;
+	color: #fff;
+}
+
+#details-play:focus,
+#details-start-over:focus,
+#details-start-over:hover,
 .settings-actions .details-play:focus,
 #details-resume:focus,
 .details-play:focus-visible,
@@ -771,6 +791,60 @@ button {
 .episode-info {
 	color: #aaa;
 	font-size: 0.82rem;
+}
+
+.episode-indicators {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 8px;
+	font-size: 0.8em;
+}
+
+.episode-watched {
+	color: #bbb;
+}
+
+.episode-next {
+	color: #fff;
+	font-weight: 700;
+}
+
+.episode-progress:not([hidden]) {
+	display: block;
+	flex-basis: 100%;
+	width: min(100%, 160px);
+	max-width: 160px;
+	height: 3px;
+	border: 0;
+	border-radius: 2px;
+	margin: 2px 0;
+	overflow: hidden;
+	appearance: none;
+	background: #555;
+	color: #e50914;
+}
+
+.episode-progress::-webkit-progress-bar {
+	background: #555;
+}
+
+.episode-progress::-webkit-progress-value {
+	background: #e50914;
+}
+
+.episode-progress::-moz-progress-bar {
+	background: #e50914;
+}
+
+.episode.selected .episode-progress::-webkit-progress-value,
+.details-season-episode.selected .episode-progress::-webkit-progress-value {
+	background: #fff;
+}
+
+.episode.selected .episode-progress::-moz-progress-bar,
+.details-season-episode.selected .episode-progress::-moz-progress-bar {
+	background: #fff;
 }
 
 .episode.selected .episode-info,
@@ -961,7 +1035,7 @@ button {
 .resolution-480i .library-toolbar input {
 	padding: 5px 7px;
 }
-.resolution-480i.movie-grid-view .rails {
+.resolution-480i.search-grid-view .rails {
 	inset: 72px 0 0;
 }
 .resolution-480i.movie-grid-view .card-strip {

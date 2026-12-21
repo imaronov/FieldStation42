@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from requests import RequestException
 
 from fs42.nfo_agent import NFOAgent
-from fs42.episode_history import clear_episode_history, episode_history
+from fs42.episode_history import clear_episode_history, episode_history, reset_playback_progress
 from fs42.station_manager import StationManager
 from .player import connected_command_queue
 from .tmdb_helper import TMDB_MOVIE_GENRES, get_tmdb_helper
@@ -145,7 +145,15 @@ def scan_movie_library(channel_number, library):
         for filename in sorted(filenames):
             path = os.path.join(directory, filename)
             if _is_video_file(path):
-                items.append(_media_item(path, channel_number, library))
+                item = _media_item(path, channel_number, library)
+                movie_path = os.path.relpath(path, library["path"]).replace(os.sep, "/")
+                item.update({
+                    "library_id": library["id"],
+                    "movie_path": movie_path,
+                    "history_path": os.path.abspath(path),
+                    "runtime_url": f"/media-browser/{channel_number}/runtime/{library['id']}/{quote(movie_path, safe='/')}",
+                })
+                items.append(item)
     return sorted(items, key=lambda item: item["title"].casefold())
 
 
@@ -367,12 +375,13 @@ def _runtime_minutes(path, modified_ns, size):
     return max(1, int(seconds / 60 + 0.5)) if isfinite(seconds) and seconds > 0 else None
 
 
-def _episode_video_path(channel_number, library_id, video_path):
+def _library_video_path(channel_number, library_id, video_path, kind="shows"):
     station = StationManager().station_by_channel(channel_number)
     library = next((entry for entry in configured_libraries(station or {})
-                    if entry["id"] == library_id and entry["kind"] == "shows"), None)
+                    if entry["id"] == library_id and entry["kind"] == kind), None)
     if library is None:
-        raise HTTPException(status_code=404, detail="Show library not found")
+        library_type = "Show" if kind == "shows" else "Movie"
+        raise HTTPException(status_code=404, detail=f"{library_type} library not found")
 
     root = os.path.abspath(library["path"])
     candidate = os.path.abspath(os.path.join(root, video_path))
@@ -381,13 +390,20 @@ def _episode_video_path(channel_number, library_id, video_path):
     except ValueError:
         is_inside_library = False
     if not is_inside_library or not _is_video_file(candidate) or not os.path.isfile(candidate):
-        raise HTTPException(status_code=404, detail="Episode not found")
+        media_type = "Episode" if kind == "shows" else "Movie"
+        raise HTTPException(status_code=404, detail=f"{media_type} not found")
     return candidate
 
 
 class EpisodePlaybackRequest(BaseModel):
     library_id: str
     episode_paths: list[str]
+    resume: bool = False
+
+
+class MoviePlaybackRequest(BaseModel):
+    library_id: str
+    movie_path: str
     resume: bool = False
 
 
@@ -400,14 +416,26 @@ def get_episode_history(channel_number: int):
 
 
 @router.post("/{channel_number}/clear-episode-history")
-def clear_show_history(channel_number: int, show: EpisodePlaybackRequest):
+def clear_show_history(channel_number: int, show: EpisodePlaybackRequest, progress_only: bool = False):
     station = StationManager().station_by_channel(channel_number)
     if station is None:
         raise HTTPException(status_code=404, detail="Channel not found")
     if not show.episode_paths:
         raise HTTPException(status_code=400, detail="Select a show to clear")
-    paths = [_episode_video_path(channel_number, show.library_id, path) for path in show.episode_paths]
-    clear_episode_history(station["network_name"], paths)
+    paths = [_library_video_path(channel_number, show.library_id, path) for path in show.episode_paths]
+    clear = reset_playback_progress if progress_only else clear_episode_history
+    clear(station["network_name"], paths)
+    return {"success": True}
+
+
+@router.post("/{channel_number}/clear-movie-history")
+def clear_movie_history(channel_number: int, movie: MoviePlaybackRequest, progress_only: bool = False):
+    station = StationManager().station_by_channel(channel_number)
+    if station is None:
+        raise HTTPException(status_code=404, detail="Channel not found")
+    path = _library_video_path(channel_number, movie.library_id, movie.movie_path, kind="movies")
+    clear = reset_playback_progress if progress_only else clear_episode_history
+    clear(station["network_name"], [path])
     return {"success": True}
 
 
@@ -416,21 +444,32 @@ def play_episodes(channel_number: int, playback: EpisodePlaybackRequest, request
     if not playback.episode_paths:
         raise HTTPException(status_code=400, detail="Select an episode to play")
     paths = [
-        _episode_video_path(channel_number, playback.library_id, path)
+        _library_video_path(channel_number, playback.library_id, path)
         for path in playback.episode_paths
     ]
+    return _queue_media_playback(channel_number, paths, playback.resume, request)
+
+
+@router.post("/{channel_number}/play-movie")
+def play_movie(channel_number: int, playback: MoviePlaybackRequest, request: Request):
+    path = _library_video_path(channel_number, playback.library_id, playback.movie_path, kind="movies")
+    return _queue_media_playback(channel_number, [path], playback.resume, request)
+
+
+def _queue_media_playback(channel_number, paths, resume, request):
     connected_command_queue(request).put({
         "command": "play_episodes",
         "channel_number": channel_number,
         "episode_paths": paths,
-        "resume": playback.resume,
+        "resume": resume,
     })
     return {"success": True}
 
 
 @router.get("/{channel_number}/runtime/{library_id}/{video_path:path}")
 def get_episode_runtime(channel_number: int, library_id: str, video_path: str):
-    candidate = _episode_video_path(channel_number, library_id, video_path)
+    kind = "movies" if library_id.startswith("movies-") else "shows"
+    candidate = _library_video_path(channel_number, library_id, video_path, kind)
     try:
         stat = os.stat(candidate)
     except OSError as exc:
@@ -459,7 +498,7 @@ def _episode_screenshot(path, modified_ns, size):
 
 @router.get("/{channel_number}/screenshot/{library_id}/{video_path:path}")
 def get_episode_screenshot(channel_number: int, library_id: str, video_path: str):
-    candidate = _episode_video_path(channel_number, library_id, video_path)
+    candidate = _library_video_path(channel_number, library_id, video_path)
     try:
         stat = os.stat(candidate)
     except OSError as exc:

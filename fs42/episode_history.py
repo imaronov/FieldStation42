@@ -72,3 +72,16 @@ def clear_episode_history(station, paths):
             "DELETE FROM episode_history WHERE station = ? AND path = ?",
             ((station, path) for path in paths),
         )
+
+
+def reset_playback_progress(station, paths):
+    records = [(station, path) for path in paths]
+    with _connect() as connection:
+        connection.executemany("""
+            DELETE FROM episode_history
+            WHERE station = ? AND path = ? AND finished = 0 AND watched = 0
+        """, records)
+        connection.executemany("""
+            UPDATE episode_history SET position_seconds = 0, finished = 1
+            WHERE station = ? AND path = ? AND finished = 0 AND watched = 1
+        """, records)

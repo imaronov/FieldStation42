@@ -35,6 +35,7 @@
 	const detailsMeta = document.getElementById('details-meta');
 	const detailsDescription = document.getElementById('details-description');
 	const detailsPlay = document.getElementById('details-play');
+	const detailsStartOver = document.getElementById('details-start-over');
 	const detailsHelp = document.getElementById('details-help');
 	const detailsEpisodeSidebar = document.getElementById('details-episode-sidebar');
 	const detailsSeasonTitle = document.getElementById('details-season-title');
@@ -42,8 +43,10 @@
 	const seasonTabs = document.getElementById('season-tabs');
 	const episodeList = document.getElementById('episode-list');
 	const libraryNavItems = Array.from(document.querySelectorAll('[data-library-filter]'));
-	const libraryToolbar = document.getElementById('library-toolbar');
-	const movieSearch = document.getElementById('movie-search');
+	const librarySearches = new Map([
+		['movies', { input: document.getElementById('movie-search'), toolbar: document.getElementById('movie-toolbar') }],
+		['shows', { input: document.getElementById('show-search'), toolbar: document.getElementById('show-toolbar') }],
+	]);
 
 	let allRows = [];
 	let rows = [];
@@ -51,7 +54,6 @@
 	let rowIndex = 0;
 	let itemIndexes = [];
 	let libraryFilter = 'all';
-	let movieSearchQuery = '';
 	let tmdbGenresLoading = false;
 	let libraryNavActive = false;
 	let libraryNavIndex = 0;
@@ -107,6 +109,15 @@
 		const row = rows[rowIndex];
 		const item = currentItem();
 		if (!row || !item) return;
+		if (item.continueMedia) {
+			heroKicker.textContent = 'Continue Watching';
+			heroTitle.textContent = item.title;
+			heroMeta.textContent = continueMediaLabel(item);
+			heroDescription.textContent = item.continueMedia.description || item.description || '';
+			heroAction.textContent = item.show ? 'View episode' : 'View movie';
+			setImage(heroArt, item.image_url);
+			return;
+		}
 		heroKicker.textContent = item.type === 'show' ? 'Series' : 'Film';
 		heroTitle.textContent = item.title;
 		heroMeta.innerHTML = metadataParts(item).join('<span>•</span>');
@@ -119,10 +130,13 @@
 		const cardDisplayTitle = item.tmdb_title || item.title;
 		const card = document.createElement('article');
 		card.className = 'media-card';
+		card.tabIndex = -1;
 		card.dataset.row = targetRow;
 		card.dataset.item = targetItem;
 		card.setAttribute('role', 'option');
-		card.setAttribute('aria-label', cardDisplayTitle);
+		card.setAttribute('aria-label', item.continueMedia
+			? `${cardDisplayTitle} · ${continueMediaLabel(item)}`
+			: cardDisplayTitle);
 		if (item.image_url) {
 			const image = document.createElement('img');
 			image.src = item.image_url;
@@ -142,6 +156,21 @@
 		cardTitle.className = 'card-title';
 		cardTitle.textContent = cardDisplayTitle;
 		label.appendChild(cardTitle);
+		if (item.continueMedia) {
+			const subtitle = document.createElement('span');
+			subtitle.className = 'card-title card-episode';
+			subtitle.textContent = continueMediaLabel(item);
+			label.appendChild(subtitle);
+			if (item.continuePosition > 0) {
+				const progress = document.createElement('progress');
+				progress.className = 'episode-progress';
+				progress.max = 1;
+				progress.hidden = true;
+				progress.setAttribute('aria-label', 'Episode progress');
+				label.appendChild(progress);
+				updateEpisodeProgress(progress, item.continueMedia);
+			}
+		}
 		const tmdbRating = Number(item.tmdb_rating);
 		if (Number.isFinite(tmdbRating) && tmdbRating > 0) {
 			const rating = document.createElement('span');
@@ -151,8 +180,8 @@
 		}
 		card.appendChild(label);
 		card.addEventListener('click', () => {
-			rowIndex = targetRow;
-			itemIndexes[targetRow] = targetItem;
+			rowIndex = Number(card.dataset.row);
+			itemIndexes[rowIndex] = Number(card.dataset.item);
 			renderSelection();
 			activateSelection();
 		});
@@ -301,22 +330,23 @@
 			});
 	}
 
+	function renderRow(row, targetRow) {
+		const rail = document.createElement('section');
+		rail.className = 'rail';
+		rail.dataset.row = targetRow;
+		const title = document.createElement('h2');
+		title.textContent = row.title;
+		const strip = document.createElement('div');
+		strip.className = 'card-strip';
+		strip.setAttribute('role', 'listbox');
+		row.items.forEach((item, targetItem) => strip.appendChild(renderCard(item, targetRow, targetItem)));
+		rail.append(title, strip);
+		return rail;
+	}
+
 	function renderRows() {
-		railsElement.replaceChildren();
+		railsElement.replaceChildren(...rows.map(renderRow));
 		railsElement.classList.remove('skeleton-rails');
-		rows.forEach((row, targetRow) => {
-			const rail = document.createElement('section');
-			rail.className = 'rail';
-			rail.dataset.row = targetRow;
-			const title = document.createElement('h2');
-			title.textContent = row.title;
-			const strip = document.createElement('div');
-			strip.className = 'card-strip';
-			strip.setAttribute('role', 'listbox');
-			row.items.forEach((item, targetItem) => strip.appendChild(renderCard(item, targetRow, targetItem)));
-			rail.append(title, strip);
-			railsElement.appendChild(rail);
-		});
 	}
 
 	function renderLibraryNavigation() {
@@ -369,9 +399,12 @@
 
 	function selectLibrary(filter) {
 		libraryFilter = filter;
+		const search = librarySearches.get(filter);
+		const query = search?.input.value.trim().toLocaleLowerCase();
 		app.classList.toggle('library-grid-view', filter !== 'all');
 		app.classList.toggle('movie-grid-view', filter === 'movies');
-		libraryToolbar.hidden = filter !== 'movies';
+		app.classList.toggle('search-grid-view', Boolean(search));
+		for (const [kind, controls] of librarySearches) controls.toolbar.hidden = kind !== filter;
 		librarySettings.hidden = filter !== 'settings';
 		railsElement.hidden = filter === 'settings';
 		if (filter === 'settings') {
@@ -382,15 +415,19 @@
 		rows = allRows
 			.filter((row) => filter === 'all' || (row.kind === filter && !row.genreRail))
 			.map((row) => {
-				if (filter !== 'movies' || !movieSearchQuery) return row;
+				if (!query) return row;
 				return {
 					...row,
 					items: row.items.filter((item) =>
-						`${item.title} ${item.tmdb_title || ''}`.toLocaleLowerCase().includes(movieSearchQuery),
+						`${item.title} ${item.tmdb_title || ''}`.toLocaleLowerCase().includes(query),
 					),
 				};
 			})
 			.filter((row) => row.items.length);
+		if (filter === 'all') {
+			const continueRow = continueWatchingRow();
+			if (continueRow.items.length) rows.unshift(continueRow);
+		}
 		rowIndex = 0;
 		itemIndexes = rows.map(() => 0);
 		renderLibraryNavigation();
@@ -434,15 +471,14 @@
 		});
 	});
 
-	movieSearch.addEventListener('input', () => {
-		movieSearchQuery = movieSearch.value.trim().toLocaleLowerCase();
-		selectLibrary('movies');
-	});
+	for (const [filter, { input }] of librarySearches) {
+		input.addEventListener('input', () => selectLibrary(filter));
+	}
 
-	function typeIntoMovieSearch(key) {
-		const value = movieSearch.value;
-		const start = movieSearch.selectionStart ?? value.length;
-		const end = movieSearch.selectionEnd ?? start;
+	function typeIntoLibrarySearch(input, key) {
+		const value = input.value;
+		const start = input.selectionStart ?? value.length;
+		const end = input.selectionEnd ?? start;
 		let nextValue = value;
 		let nextPosition = start;
 		if (key === 'Backspace') {
@@ -457,23 +493,27 @@
 			nextValue = value.slice(0, start) + key + value.slice(end);
 			nextPosition = start + key.length;
 		}
-		movieSearch.focus({ preventScroll: true });
-		movieSearch.value = nextValue;
-		movieSearch.setSelectionRange(nextPosition, nextPosition);
-		movieSearch.dispatchEvent(new Event('input', { bubbles: true }));
+		input.focus({ preventScroll: true });
+		input.value = nextValue;
+		input.setSelectionRange(nextPosition, nextPosition);
+		input.dispatchEvent(new Event('input', { bubbles: true }));
 	}
 
-	function renderSelection() {
-		libraryNavActive = false;
+	function renderSelection(scroll = true) {
+		const focusSelected = scroll && document.activeElement?.classList.contains('media-card');
+		if (scroll) libraryNavActive = false;
 		renderLibraryNavigation();
 		heroAction.hidden = false;
 		document.querySelectorAll('.media-card').forEach((card) => {
 			const selected = Number(card.dataset.row) === rowIndex && Number(card.dataset.item) === (itemIndexes[rowIndex] || 0);
 			card.classList.toggle('selected', selected);
 			card.setAttribute('aria-selected', String(selected));
-			if (selected) card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+			if (selected && scroll) {
+				if (focusSelected) card.focus({ preventScroll: true });
+				card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+			}
 		});
-		if (libraryFilter === 'all')
+		if (libraryFilter === 'all' && scroll)
 			document.querySelector(`.rail[data-row="${rowIndex}"]`)?.scrollIntoView({ block: 'nearest' });
 		updateHero();
 	}
@@ -523,20 +563,26 @@
 	const detailsResume = document.getElementById('details-resume');
 	const librarySettings = document.getElementById('library-settings');
 	const settingsMenu = document.getElementById('settings-menu');
-	const showProgressPanel = document.getElementById('show-progress');
+	const progressPanel = document.getElementById('settings-progress');
+	const progressTitle = document.getElementById('settings-progress-title');
 	const showProgressButton = document.getElementById('settings-show-progress');
+	const movieProgressButton = document.getElementById('settings-movie-progress');
+	const progressButtons = [showProgressButton, movieProgressButton];
 	const settingsBack = document.getElementById('settings-back');
-	const settingsList = document.getElementById('settings-shows');
+	const settingsList = document.getElementById('settings-progress-list');
 	const settingsActions = librarySettings.querySelector('.settings-actions');
 	const settingsRestart = document.getElementById('settings-restart');
+	const resetProgressButton = document.getElementById('settings-reset-progress');
 	const clearHistoryButton = document.getElementById('settings-clear-history');
+	const settingsActionButtons = [settingsRestart, resetProgressButton, clearHistoryButton];
 	const historyStatus = document.getElementById('history-status');
-	let settingsShows = [];
+	let settingsItems = [];
+	let settingsKind = 'shows';
 	let settingsIndex = 0;
 	let watchHistory = new Map();
 	let historyRequest = 0;
 	let resumeEpisode = null;
-	let confirmClear = false;
+	let confirmHistoryAction = '';
 	let clearingHistory = false;
 
 	function showEpisodes(show) {
@@ -556,12 +602,15 @@
 	}
 
 	function rememberPlaybackView() {
-		if (!openShow) return;
-		const episode = openShow.seasons[seasonIndex]?.episodes[episodeIndex];
-		if (!episode) return;
+		const homeItem = libraryFilter === 'all' && !openShow ? currentItem() : null;
+		const episode = openShow?.seasons[seasonIndex]?.episodes[episodeIndex] || (homeItem?.show && homeItem.continueMedia);
+		const movie = detailItem?.movie_path ? detailItem : null;
+		if (!episode && !movie) return;
 		try {
 			localStorage.setItem(playbackViewKey(), JSON.stringify({
-				episodePath: episode.history_path,
+				episodePath: episode?.history_path,
+				moviePath: movie?.history_path,
+				homeShowPath: homeItem?.show ? showEpisodes(homeItem.show)[0]?.history_path : undefined,
 				detailsOpen: Boolean(detailItem),
 				filter: libraryFilter,
 				railsTop: railsElement.scrollTop,
@@ -581,8 +630,29 @@
 		} catch (error) {
 			console.warn('Could not read the saved playback view:', error);
 		}
-		if (!view?.episodePath) return;
+		if (!view?.episodePath && !view?.moviePath) return;
 		clearPlaybackView();
+		if (view.moviePath) {
+			const movie = allRows.filter((row) => row.kind === 'movies' && !row.genreRail)
+				.flatMap((row) => row.items).find((item) => item.history_path === view.moviePath);
+			if (movie) {
+				selectLibrary(view.filter === 'movies' ? 'movies' : 'all');
+				openItemDetails(movie);
+				railsElement.scrollTo({ top: view.railsTop, behavior: 'instant' });
+			}
+			return;
+		}
+		if (view.homeShowPath) {
+			const index = rows[0]?.kind === 'continue'
+				? rows[0].items.findIndex((item) => item.show && showEpisodes(item.show)[0]?.history_path === view.homeShowPath)
+				: -1;
+			if (index !== -1) {
+				rowIndex = 0;
+				itemIndexes[0] = index;
+				renderSelection();
+			}
+			return;
+		}
 		for (const row of allRows.filter((entry) => entry.kind === 'shows')) {
 			for (const show of row.items) {
 				const savedSeason = show.seasons.findIndex((season) =>
@@ -608,10 +678,11 @@
 		}
 	}
 
-	function resetClearConfirmation() {
-		if (confirmClear) historyStatus.hidden = true;
-		confirmClear = false;
+	function resetHistoryConfirmation() {
+		if (confirmHistoryAction) historyStatus.hidden = true;
+		confirmHistoryAction = '';
 		clearHistoryButton.textContent = 'Clear Watch History';
+		resetProgressButton.textContent = 'Reset Progress';
 	}
 
 	async function refreshWatchHistory() {
@@ -619,33 +690,41 @@
 		const history = await window.fs42Api.get(`media-browser/${channelNumber}/episode-history`, { cache: 'no-store' });
 		if (request !== historyRequest || clearingHistory) return false;
 		watchHistory = new Map(history.map((entry) => [entry.path, entry]));
+		updateContinueWatchingRow();
 		return true;
 	}
 
-	function selectSettingsShow(index, focus = true) {
-		if (!settingsShows.length) return;
-		settingsIndex = Math.max(0, Math.min(index, settingsShows.length - 1));
+	function selectSettingsItem(index, focus = true) {
+		if (!settingsItems.length) return;
+		settingsIndex = Math.max(0, Math.min(index, settingsItems.length - 1));
 		for (const [position, button] of Array.from(settingsList.children).entries()) {
 			button.setAttribute('aria-pressed', String(position === settingsIndex));
 		}
-		clearHistoryButton.disabled = clearingHistory;
+		const entries = settingsHistoryEntries(settingsItems[settingsIndex], settingsKind);
+		const canReset = entries.some((entry) => isInProgress(watchHistory.get(entry.history_path)));
+		const canClear = entries.some((entry) => watchHistory.get(entry.history_path)?.watched);
+		if ((!canReset && document.activeElement === resetProgressButton)
+			|| (!canClear && document.activeElement === clearHistoryButton)) settingsRestart.focus();
+		resetProgressButton.hidden = !canReset;
+		clearHistoryButton.hidden = !canClear;
 		if (focus) settingsList.children[settingsIndex].focus();
 	}
 
-	function renderSettingsShows() {
+	function renderSettingsItems() {
 		settingsList.replaceChildren();
-		settingsActions.hidden = !settingsShows.length;
-		if (!settingsShows.length) {
-			settingsList.textContent = 'No TV shows found.';
+		settingsActions.hidden = !settingsItems.length;
+		if (!settingsItems.length) {
+			settingsList.textContent = settingsKind === 'movies'
+				? 'No watched or in-progress movies yet.' : 'No watched or in-progress TV shows yet.';
 			return;
 		}
-		settingsShows.forEach((show, index) => {
+		settingsItems.forEach((_, index) => {
 			const button = document.createElement('button');
 			button.type = 'button';
 			button.className = 'settings-show';
-			button.addEventListener('focus', () => selectSettingsShow(index, false));
+			button.addEventListener('focus', () => selectSettingsItem(index, false));
 			button.addEventListener('click', () => {
-				selectSettingsShow(index, false);
+				selectSettingsItem(index, false);
 				settingsRestart.focus();
 			});
 			settingsList.appendChild(button);
@@ -654,86 +733,141 @@
 	}
 
 	function updateSettingsHistoryLabels() {
+		if (progressPanel.hidden) return;
 		for (const [index, button] of Array.from(settingsList.children).entries()) {
-			const show = settingsShows[index];
-			const episodes = showEpisodes(show);
-			const watched = episodes.filter((episode) => watchHistory.get(episode.history_path)?.watched).length;
-			button.textContent = `${show.title} · ${watched} of ${episodes.length} watched`;
+			const item = settingsItems[index];
+			const state = settingsKind === 'movies' ? movieHistoryLabel(item) : showHistoryLabel(item);
+			button.textContent = `${item.title} · ${state}`;
 		}
-		selectSettingsShow(settingsIndex, false);
+		selectSettingsItem(settingsIndex, false);
+	}
+
+	function isInProgress(history) {
+		return !history?.finished && history?.position_seconds > 0;
+	}
+
+	function settingsHistoryEntries(item, kind) {
+		return kind === 'movies' ? [item] : showEpisodes(item);
+	}
+
+	function trackedSettingsItems(kind) {
+		return allRows.filter((row) => row.kind === kind && !row.genreRail)
+			.flatMap((row) => row.items)
+			.filter((item) => settingsHistoryEntries(item, kind).some((entry) => {
+				const history = watchHistory.get(entry.history_path);
+				return history?.watched || isInProgress(history);
+			}))
+			.sort((left, right) => left.title.localeCompare(right.title));
+	}
+
+	function refreshSettingsItems(focusList = false) {
+		if (progressPanel.hidden) return;
+		const selected = settingsItems[settingsIndex];
+		const updated = trackedSettingsItems(settingsKind);
+		if (!focusList && updated.length === settingsItems.length
+			&& updated.every((item, index) => item === settingsItems[index])) {
+			updateSettingsHistoryLabels();
+			return;
+		}
+		const action = document.activeElement;
+		const moveFocus = focusList || settingsList.contains(action)
+			|| (settingsActions.contains(action) && !updated.includes(selected));
+		settingsItems = updated;
+		const index = updated.indexOf(selected);
+		settingsIndex = index >= 0 ? index : Math.max(0, Math.min(settingsIndex, updated.length - 1));
+		if (index < 0) resetHistoryConfirmation();
+		renderSettingsItems();
+		if (moveFocus) {
+			if (settingsItems.length) selectSettingsItem(settingsIndex);
+			else settingsBack.focus();
+		}
+	}
+
+	function showHistoryLabel(show) {
+		const episodes = showEpisodes(show);
+		const watched = episodes.filter((episode) => watchHistory.get(episode.history_path)?.watched).length;
+		const inProgress = episodes.filter((episode) => isInProgress(watchHistory.get(episode.history_path))).length;
+		return `${watched} of ${episodes.length} watched${inProgress ? ` · ${inProgress} in progress` : ''}`;
+	}
+
+	function movieHistoryLabel(movie) {
+		const history = watchHistory.get(movie.history_path);
+		return isInProgress(history) ? `In progress · ${episodePositionLabel(history.position_seconds)}` : 'Watched';
 	}
 
 	function openSettingsMenu() {
-		showProgressPanel.hidden = true;
+		progressPanel.hidden = true;
 		settingsMenu.hidden = false;
-		showProgressButton.focus();
+		(settingsKind === 'movies' ? movieProgressButton : showProgressButton).focus();
 	}
 
-	async function openShowProgress() {
+	async function openProgressSettings(kind) {
+		settingsKind = kind;
 		settingsMenu.hidden = true;
-		showProgressPanel.hidden = false;
-		settingsShows = allRows.filter((row) => row.kind === 'shows').flatMap((row) => row.items)
-			.sort((left, right) => left.title.localeCompare(right.title));
+		progressPanel.hidden = false;
+		progressTitle.textContent = kind === 'movies' ? 'Movie Progress' : 'TV Show Progress';
+		settingsRestart.textContent = kind === 'movies' ? 'Restart Movie' : 'Restart Show';
+		settingsItems = [];
 		settingsIndex = 0;
 		historyStatus.hidden = true;
-		renderSettingsShows();
-		selectSettingsShow(0);
+		refreshSettingsItems(true);
 		try {
-			if (!(await refreshWatchHistory()) || libraryFilter !== 'settings' || showProgressPanel.hidden) return;
-			const shouldFocus = settingsList.contains(document.activeElement);
-			renderSettingsShows();
-			if (shouldFocus) selectSettingsShow(settingsIndex);
+			if (!(await refreshWatchHistory()) || libraryFilter !== 'settings' || progressPanel.hidden || settingsKind !== kind) return;
+			refreshSettingsItems();
 		} catch (error) {
-			if (libraryFilter === 'settings') {
+			if (libraryFilter === 'settings' && !progressPanel.hidden && settingsKind === kind) {
 				historyStatus.textContent = `Could not load watch history: ${error.detail || error.message}`;
 				historyStatus.hidden = false;
 			}
 		}
 	}
 
-	async function clearShowHistory() {
-		const show = settingsShows[settingsIndex];
-		if (!show || clearingHistory || clearHistoryButton.disabled) return;
-		const episodes = showEpisodes(show);
-		if (!episodes.some((episode) => watchHistory.has(episode.history_path))) {
-			resetClearConfirmation();
-			historyStatus.textContent = `No watch history to clear for ${show.title}.`;
-			historyStatus.hidden = false;
-			return;
-		}
-		if (!confirmClear) {
-			confirmClear = true;
-			clearHistoryButton.textContent = 'Confirm Clear History';
-			historyStatus.textContent = `Press OK again or select Confirm Clear History to remove the watched marks for ${show.title}.`;
+	async function changeSettingsHistory(action) {
+		const item = settingsItems[settingsIndex];
+		if (!item || clearingHistory) return;
+		const kind = settingsKind;
+		const isMovie = kind === 'movies';
+		const reset = action === 'reset';
+		const entries = settingsHistoryEntries(item, kind);
+		if (confirmHistoryAction !== action) {
+			resetHistoryConfirmation();
+			confirmHistoryAction = action;
+			const button = reset ? resetProgressButton : clearHistoryButton;
+			button.textContent = reset ? 'Confirm Reset Progress' : 'Confirm Clear History';
+			historyStatus.textContent = reset
+				? `Resets saved playback time for ${item.title} and keeps Watched marks. Press OK to confirm.`
+				: `Removes saved playback time and Watched marks for ${item.title}. Press OK to confirm.`;
 			historyStatus.hidden = false;
 			return;
 		}
 		clearingHistory = true;
-		resetClearConfirmation();
+		resetHistoryConfirmation();
 		try {
-			await window.fs42Api.post(`media-browser/${channelNumber}/clear-episode-history`, {
-				library_id: show.library_id,
-				episode_paths: episodes.map((episode) => episode.episode_path),
-			});
+			const endpoint = isMovie ? 'clear-movie-history' : 'clear-episode-history';
+			const paths = isMovie ? { movie_path: item.movie_path } : { episode_paths: entries.map((episode) => episode.episode_path) };
+			const query = reset ? '?progress_only=true' : '';
+			await window.fs42Api.post(`media-browser/${channelNumber}/${endpoint}${query}`, { library_id: item.library_id, ...paths });
 			++historyRequest;
-			for (const episode of episodes) watchHistory.delete(episode.history_path);
-			if (libraryFilter === 'settings') {
-				const hadFocus = document.activeElement === clearHistoryButton;
-				const listHadFocus = settingsList.contains(document.activeElement);
-				renderSettingsShows();
-				if (hadFocus) settingsRestart.focus();
-				if (listHadFocus) selectSettingsShow(settingsIndex);
-				historyStatus.textContent = `Watch history cleared for ${show.title}.`;
+			for (const entry of entries) {
+				const history = watchHistory.get(entry.history_path);
+				if (!reset || (history && !history.finished && !history.watched)) {
+					watchHistory.delete(entry.history_path);
+				} else if (history && !history.finished) {
+					watchHistory.set(entry.history_path, { ...history, finished: true, position_seconds: 0 });
+				}
+			}
+			if (libraryFilter === 'settings' && !progressPanel.hidden && settingsKind === kind) {
+				refreshSettingsItems();
+				historyStatus.textContent = reset ? `Progress reset for ${item.title}.` : `Watch history cleared for ${item.title}.`;
 				historyStatus.hidden = false;
 			}
 		} catch (error) {
-			if (libraryFilter === 'settings') {
-				historyStatus.textContent = `Could not clear watch history: ${error.detail || error.message}`;
+			if (libraryFilter === 'settings' && !progressPanel.hidden && settingsKind === kind) {
+				historyStatus.textContent = `Could not ${reset ? 'reset progress' : 'clear watch history'}: ${error.detail || error.message}`;
 				historyStatus.hidden = false;
 			}
 		} finally {
 			clearingHistory = false;
-			if (libraryFilter === 'settings') selectSettingsShow(settingsIndex, false);
 		}
 	}
 
@@ -743,11 +877,91 @@
 		for (const [path, progress] of watchHistory) {
 			const index = positions.get(path);
 			if (index === undefined) continue;
-			return progress.finished
-				? episodes.slice(index + 1).find((episode) => !watchHistory.get(episode.history_path)?.watched)
-				: episodes[index];
+			return episodeForResume(episodes, index, progress);
 		}
 		return null;
+	}
+
+	function episodeForResume(episodes, index, progress) {
+		return progress.finished
+			? episodes.slice(index + 1).find((episode) => !watchHistory.get(episode.history_path)?.watched)
+			: episodes[index];
+	}
+
+	function continueMediaLabel(item) {
+		const media = item.continueMedia;
+		const label = item.show ? `S${media.season} E${media.episode}` : 'Continue';
+		return item.continuePosition > 0 ? `${label} · ${episodePositionLabel(item.continuePosition)}` : label;
+	}
+
+	function continueWatchingRow() {
+		const byEpisodePath = new Map();
+		const byMoviePath = new Map();
+		for (const row of allRows.filter((entry) => entry.kind === 'movies' && !entry.genreRail)) {
+			for (const movie of row.items) {
+				if (movie.history_path) byMoviePath.set(movie.history_path, movie);
+			}
+		}
+		for (const row of allRows.filter((entry) => entry.kind === 'shows')) {
+			for (const show of row.items) {
+				const episodes = showEpisodes(show);
+				episodes.forEach((episode, index) => byEpisodePath.set(episode.history_path, { show, episodes, index }));
+			}
+		}
+		const seen = new Set();
+		const items = [];
+		for (const [path, progress] of watchHistory) {
+			const entry = byEpisodePath.get(path);
+			const movie = byMoviePath.get(path);
+			if (movie && !entry && !progress.finished && progress.position_seconds > 0) {
+				items.push({ ...movie, continueMedia: movie, continuePosition: progress.position_seconds });
+				continue;
+			}
+			if (!entry || seen.has(entry.show)) continue;
+			const { show, episodes, index } = entry;
+			seen.add(show);
+			const episode = episodeForResume(episodes, index, progress);
+			if (!episode) continue;
+			items.push({
+				...show,
+				show,
+				continueMedia: episode,
+				continuePosition: progress.finished ? 0 : (progress.position_seconds || 0),
+				image_url: show.image_url || episode.image_url,
+			});
+		}
+		return { id: 'continue-watching', kind: 'continue', title: 'Continue Watching', items };
+	}
+
+	function updateContinueWatchingRow() {
+		if (libraryFilter !== 'all' || !rows.length) return;
+		const continueRow = continueWatchingRow();
+		if (rows[0].kind !== 'continue' && !continueRow.items.length) return;
+		const selectedRow = rows[rowIndex];
+		const selectedItem = currentItem();
+		let continueScroll = 0;
+		if (rows[0].kind === 'continue') {
+			const previousRail = railsElement.querySelector('.rail[data-row="0"]');
+			continueScroll = previousRail?.querySelector('.card-strip').scrollLeft || 0;
+			rows.shift();
+			itemIndexes.shift();
+			previousRail?.remove();
+		}
+		if (continueRow.items.length) {
+			rows.unshift(continueRow);
+			const selectedMedia = selectedItem?.show || selectedItem?.continueMedia;
+			const selectedIndex = continueRow.items.findIndex((item) => (item.show || item.continueMedia) === selectedMedia);
+			itemIndexes.unshift(Math.max(0, selectedIndex));
+			const rail = renderRow(continueRow, 0);
+			railsElement.prepend(rail);
+			rail.querySelector('.card-strip').scrollLeft = continueScroll;
+		}
+		railsElement.querySelectorAll('.rail[data-row]').forEach((rail, index) => {
+			rail.dataset.row = index;
+			rail.querySelectorAll('.media-card').forEach((card) => { card.dataset.row = index; });
+		});
+		rowIndex = Math.max(0, rows.indexOf(selectedRow));
+		renderSelection(false);
 	}
 
 	async function playItem(item, show = openShow, resume = false) {
@@ -768,6 +982,15 @@
 				});
 				selecting = false;
 				message.hidden = true;
+			} else if (item.movie_path) {
+				rememberPlaybackView();
+				await window.fs42Api.post(`media-browser/${channelNumber}/play-movie`, {
+					library_id: item.library_id,
+					movie_path: item.movie_path,
+					resume,
+				});
+				selecting = false;
+				message.hidden = true;
 			} else {
 				await window.fs42Api.post(`ppv/${channelNumber}/play_file`, { file_path: item.video_path });
 			}
@@ -781,36 +1004,78 @@
 
 	let episodeRuntimeObserver;
 
-	async function showEpisodeRuntime(info, episode) {
-		if (!episode.runtime_url) return;
+	async function loadEpisodeRuntime(episode) {
+		if (!episode.runtime_url) return null;
 		episode.runtimeRequest ??= fetch(episode.runtime_url)
 			.then((response) => response.ok ? response.json() : null)
 			.catch(() => null);
 		const runtime = await episode.runtimeRequest;
-		if (Number.isInteger(runtime?.minutes) && runtime.minutes > 0) {
-			info.append(` • ${runtime.minutes} min`);
-		} else {
-			delete episode.runtimeRequest;
-		}
+		if (Number.isInteger(runtime?.minutes) && runtime.minutes > 0) return runtime.minutes * 60;
+		delete episode.runtimeRequest;
+		return null;
+	}
+
+	async function showEpisodeRuntime(info, episode) {
+		const duration = await loadEpisodeRuntime(episode);
+		if (duration) info.append(` • ${duration / 60} min`);
+	}
+
+	function episodePositionLabel(seconds) {
+		const whole = Math.floor(seconds);
+		const minutes = Math.floor(whole / 60);
+		const remainder = String(whole % 60).padStart(2, '0');
+		return `${minutes}:${remainder}`;
 	}
 
 	function updateResumeAction() {
 		resumeEpisode = resumeFor(openShow);
 		detailsResume.hidden = !resumeEpisode;
 		if (resumeEpisode) {
-			detailsResume.textContent = `▶ Resume from S${resumeEpisode.season} E${resumeEpisode.episode} · ${resumeEpisode.title}`;
+			const position = watchHistory.get(resumeEpisode.history_path)?.position_seconds || 0;
+			const timeLabel = position > 0 ? ` · ${episodePositionLabel(position)}` : '';
+			detailsResume.textContent = `▶ Resume S${resumeEpisode.season} E${resumeEpisode.episode}${timeLabel}`;
 		}
 		detailsHelp.textContent = resumeEpisode
 			? '↑ from first episode to Resume · ↓ episodes · OK select · Back close'
 			: '← → season · ↑ ↓ episode · OK details · Back close';
 	}
 
-	function appendWatchedLabel(container, episode, separator) {
-		const label = document.createElement('span');
-		label.dataset.historyPath = episode.history_path;
-		label.textContent = `${separator}Watched`;
-		label.hidden = !watchHistory.get(episode.history_path)?.watched;
-		container.appendChild(label);
+	function appendEpisodeIndicators(container, episode) {
+		const indicators = document.createElement('span');
+		indicators.className = 'episode-indicators';
+		indicators.dataset.historyPath = episode.history_path;
+		indicators.innerHTML = '<span class="episode-watched" hidden>✓ Watched</span><span class="episode-next" hidden></span><progress class="episode-progress" max="1" aria-label="Episode progress" hidden></progress>';
+		container.appendChild(indicators);
+	}
+
+	async function updateEpisodeProgress(progressBar, episode) {
+		const history = watchHistory.get(episode.history_path);
+		if ((history?.position_seconds || 0) <= 0) {
+			progressBar.value = history?.watched ? 1 : 0;
+			progressBar.hidden = !history?.watched;
+			return;
+		}
+		const duration = await loadEpisodeRuntime(episode);
+		if (!progressBar.isConnected || watchHistory.get(episode.history_path) !== history) return;
+		progressBar.hidden = !duration;
+		if (duration) progressBar.value = Math.min(history.position_seconds / duration, 0.99);
+	}
+
+	function updateEpisodeIndicators() {
+		const episodes = openShow ? showEpisodes(openShow) : detailItem?.movie_path ? [detailItem] : [];
+		const byPath = new Map(episodes.map((episode) => [episode.history_path, episode]));
+		const next = openShow && (resumeFor(openShow) || episodes.find((episode) => !watchHistory.get(episode.history_path)?.watched));
+		for (const indicators of modal.querySelectorAll('.episode-indicators')) {
+			const path = indicators.dataset.historyPath;
+			const history = watchHistory.get(path);
+			const position = history?.position_seconds || 0;
+			indicators.querySelector('.episode-watched').hidden = !history?.watched;
+			const nextLabel = indicators.querySelector('.episode-next');
+			nextLabel.hidden = path !== next?.history_path;
+			nextLabel.textContent = position > 0 ? `Continue · ${episodePositionLabel(position)}` : 'Up next';
+			const episode = byPath.get(path);
+			if (episode) updateEpisodeProgress(indicators.querySelector('.episode-progress'), episode);
+		}
 	}
 
 	async function restorePlaybackPage() {
@@ -819,11 +1084,10 @@
 		message.hidden = true;
 		try {
 			if (!(await refreshWatchHistory())) return;
-			for (const label of modal.querySelectorAll('[data-history-path]')) {
-				label.hidden = !watchHistory.get(label.dataset.historyPath)?.watched;
-			}
+			updateEpisodeIndicators();
 			if (openShow && !detailItem) updateResumeAction();
-			if (libraryFilter === 'settings') updateSettingsHistoryLabels();
+			else if (detailItem) updateDetailsPlayLabel();
+			if (libraryFilter === 'settings') refreshSettingsItems();
 		} catch (error) {
 			console.warn('Could not refresh episode history after playback:', error);
 		}
@@ -838,6 +1102,7 @@
 		detailsMeta.hidden = false;
 		detailsPoster.onerror = null;
 		detailsPlay.hidden = true;
+		detailsStartOver.hidden = true;
 		updateResumeAction();
 		detailsEpisodeSidebar.hidden = true;
 		seasonTabs.hidden = false;
@@ -889,7 +1154,7 @@
 			const seasonCode = String(episode.season ?? season?.season ?? 0).padStart(2, '0');
 			const episodeCode = String(episode.episode || index + 1).padStart(2, '0');
 			info.textContent = `S${seasonCode}E${episodeCode}`;
-			appendWatchedLabel(info, episode, ' • ');
+			appendEpisodeIndicators(info, episode);
 			if (episode.runtime_url) {
 				runtimes.set(info, episode);
 				episodeRuntimeObserver.observe(info);
@@ -900,6 +1165,7 @@
 			});
 			episodeList.appendChild(row);
 		});
+		updateEpisodeIndicators();
 		episodeList.querySelector('.episode.selected')?.scrollIntoView({ block: 'nearest' });
 		seasonTabs.querySelector('.season-tab.selected')?.scrollIntoView({ inline: 'nearest' });
 	}
@@ -913,32 +1179,38 @@
 			const button = document.createElement('button');
 			button.type = 'button';
 			button.className = `details-season-episode${index === episodeIndex ? ' selected' : ''}`;
-			button.innerHTML = '<span class="details-season-episode-number"></span><span class="details-season-episode-title"></span>';
+			button.innerHTML = '<span class="details-season-episode-number"></span><span class="details-season-episode-copy"><span class="details-season-episode-title"></span></span>';
 			button.querySelector('.details-season-episode-number').textContent = episode.episode || index + 1;
 			const title = button.querySelector('.details-season-episode-title');
 			title.textContent = episode.title;
-			appendWatchedLabel(title, episode, ' · ');
+			appendEpisodeIndicators(button.querySelector('.details-season-episode-copy'), episode);
 			button.addEventListener('click', () => {
 				episodeIndex = index;
 				openItemDetails(episode);
 			});
 			detailsSeasonEpisodes.appendChild(button);
 		});
+		updateEpisodeIndicators();
 		detailsSeasonEpisodes.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
 	}
 
-	async function openShowDetails(show) {
+	async function openShowDetails(show, continueEpisode = null) {
 		openShow = show;
 		detailItem = null;
-		seasonIndex = 0;
+		const continueSeason = show.seasons.findIndex((season) => season.episodes.includes(continueEpisode));
+		seasonIndex = Math.max(0, continueSeason);
 		episodeIndex = 0;
 		modal.hidden = false;
-		renderShowDetails();
+		if (continueSeason >= 0) openItemDetails(continueEpisode);
+		else renderShowDetails();
 		try {
 			if (!(await refreshWatchHistory()) || openShow !== show) return;
 			if (!detailItem) {
 				renderShowDetails();
 				if (resumeEpisode && seasonIndex === 0 && episodeIndex === 0) detailsResume.focus();
+			} else {
+				updateEpisodeIndicators();
+				updateDetailsPlayLabel();
 			}
 		} catch (error) {
 			console.warn('Could not load episode history:', error);
@@ -970,6 +1242,24 @@
 		setEpisodeImage(item, metadata?.image_url);
 	}
 
+	function detailResumePosition() {
+		if (!detailItem?.history_path) return 0;
+		const progress = watchHistory.get(detailItem.history_path);
+		return !progress?.finished && progress?.position_seconds > 0 ? progress.position_seconds : 0;
+	}
+
+	function updateDetailsPlayLabel() {
+		const position = detailResumePosition();
+		detailsPlay.textContent = position > 0 ? `▶ Continue · ${episodePositionLabel(position)}` : '▶ Play';
+		if (!position && document.activeElement === detailsStartOver) detailsPlay.focus({ preventScroll: true });
+		detailsStartOver.hidden = !position;
+		detailsHelp.textContent = position > 0
+			? detailItem?.type === 'episode'
+				? '← → playback option · ↑ ↓ episode · OK select · Back episodes'
+				: '← → playback option · OK select · Back close'
+			: detailItem?.type === 'episode' ? '↑ ↓ episode · OK play · Back episodes' : 'OK play · Back close';
+	}
+
 	function openItemDetails(item) {
 		if (!item) return;
 		detailItem = item;
@@ -986,11 +1276,16 @@
 		detailsTitle.textContent = item.tmdb_title || item.title;
 		detailsMeta.innerHTML = metadataParts(item).join('<span>•</span>');
 		detailsMeta.hidden = isEpisode;
+		if (item.movie_path) {
+			appendEpisodeIndicators(detailsMeta, item);
+			updateEpisodeIndicators();
+		}
 		detailsDescription.hidden = true;
 		detailsPoster.onerror = null;
 		setImage(detailsPoster, item.image_url, `${item.title} ${isEpisode ? 'artwork' : 'poster'}`);
 		if (isEpisode) loadEpisodeMetadata(item);
 		detailsPlay.hidden = false;
+		updateDetailsPlayLabel();
 		detailsEpisodeSidebar.hidden = !isEpisode;
 		if (isEpisode) {
 			const episodes = openShow.seasons?.[seasonIndex]?.episodes || [];
@@ -1001,9 +1296,6 @@
 		seasonTabs.hidden = true;
 		episodeList.hidden = true;
 		detailsHelp.hidden = false;
-		detailsHelp.textContent = isEpisode
-			? '↑ ↓ episode · OK play · Back episodes'
-			: 'OK play · Back close';
 		detailsPlay.focus({ preventScroll: true });
 	}
 
@@ -1043,7 +1335,9 @@
 
 	function activateSelection() {
 		const item = currentItem();
-		if (item?.type === 'show') openShowDetails(item);
+		if (item?.continueMedia && item.show) openShowDetails(item.show, item.continueMedia);
+		else if (item?.continueMedia) openItemDetails(item.continueMedia);
+		else if (item?.type === 'show') openShowDetails(item);
 		else openItemDetails(item);
 	}
 
@@ -1053,30 +1347,44 @@
 
 	document.addEventListener('keydown', (event) => {
 		const isSearchKey = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
+		const searchInput = librarySearches.get(libraryFilter)?.input;
+		if (searchInput && !openShow && !detailItem
+			&& (document.activeElement === searchInput || event.target === searchInput)
+			&& (event.key === 'ArrowDown' || event.key === 'PageDown')) {
+			event.preventDefault();
+			const firstResult = railsElement.querySelector('.media-card');
+			if (firstResult) {
+				rowIndex = 0;
+				itemIndexes[0] = 0;
+				renderSelection();
+				firstResult.focus({ preventScroll: true });
+			}
+			return;
+		}
 		if (
-			libraryFilter === 'movies' &&
+			searchInput &&
 			!openShow &&
 			!detailItem &&
-			event.target !== movieSearch &&
+			event.target !== searchInput &&
 			(isSearchKey || event.key === 'Backspace' || event.key === 'Delete')
 		) {
 			event.preventDefault();
 			libraryNavActive = false;
-			typeIntoMovieSearch(event.key);
+			typeIntoLibrarySearch(searchInput, event.key);
 			return;
 		}
 		if (!['PageUp', 'PageDown', 'NavLeft', 'NavRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape'].includes(event.key)) return;
 		if (
-			event.target === movieSearch &&
+			event.target === searchInput &&
 			!['PageUp', 'PageDown', 'NavLeft', 'NavRight', 'Enter', 'Escape'].includes(event.key)
 		) return;
 		event.preventDefault();
 		const key = ({ ArrowUp: 'PageUp', ArrowDown: 'PageDown', ArrowLeft: 'NavLeft', ArrowRight: 'NavRight' })[event.key] || event.key;
-		if (libraryFilter === 'settings' && key === 'Escape' && confirmClear) {
-			resetClearConfirmation();
+		if (libraryFilter === 'settings' && key === 'Escape' && confirmHistoryAction) {
+			resetHistoryConfirmation();
 			return;
 		}
-		if (libraryFilter === 'settings' && key === 'Escape' && !showProgressPanel.hidden) {
+		if (libraryFilter === 'settings' && key === 'Escape' && !progressPanel.hidden) {
 			openSettingsMenu();
 			return;
 		}
@@ -1084,7 +1392,13 @@
 			if (key === 'Escape') closeDetails();
 			else if (detailItem.type === 'episode' && key === 'PageUp') moveDetailEpisode(-1);
 			else if (detailItem.type === 'episode' && key === 'PageDown') moveDetailEpisode(1);
-			else if (key === 'Enter') playItem(detailItem);
+			else if (!detailsStartOver.hidden && key === 'NavLeft') detailsPlay.focus({ preventScroll: true });
+			else if (!detailsStartOver.hidden && key === 'NavRight') detailsStartOver.focus({ preventScroll: true });
+			else if (key === 'Enter') {
+				const action = !detailsStartOver.hidden && document.activeElement === detailsStartOver
+					? detailsStartOver : detailsPlay;
+				action.click();
+			}
 			return;
 		}
 		if (key === 'Escape' && !openShow && libraryFilter !== 'all') {
@@ -1100,8 +1414,8 @@
 			else if (key === 'PageDown' || key === 'Escape') {
 				libraryNavActive = false;
 				if (libraryFilter === 'settings') {
-					if (showProgressPanel.hidden) showProgressButton.focus();
-					else selectSettingsShow(settingsIndex);
+					if (progressPanel.hidden) openSettingsMenu();
+					else selectSettingsItem(settingsIndex);
 				}
 				else if (rows.length) renderSelection();
 				renderLibraryNavigation();
@@ -1110,23 +1424,31 @@
 		}
 		if (libraryFilter === 'settings') {
 			const action = document.activeElement;
-			if (showProgressPanel.hidden && key === 'Enter') {
-				openShowProgress();
+			if (progressPanel.hidden && key === 'Enter') {
+				(progressButtons.includes(action) ? action : showProgressButton).click();
+			} else if (progressPanel.hidden && (key === 'NavRight' || key === 'PageDown')) {
+				movieProgressButton.focus();
+			} else if (progressPanel.hidden && (key === 'NavLeft' || (key === 'PageUp' && action === movieProgressButton))) {
+				showProgressButton.focus();
 			} else if (action === settingsBack && key === 'Enter') {
 				openSettingsMenu();
-			} else if (action === settingsRestart || action === clearHistoryButton) {
+			} else if (action === settingsBack && key === 'PageDown') {
+				selectSettingsItem(0);
+			} else if (settingsActionButtons.includes(action)) {
 				if (key === 'Enter') action.click();
-				else if (key === 'NavLeft' && action === clearHistoryButton) settingsRestart.focus();
-				else if (key === 'NavRight' && !clearHistoryButton.disabled) clearHistoryButton.focus();
-				else if (key === 'PageUp' || key === 'PageDown') selectSettingsShow(settingsIndex);
-			} else if (key === 'PageUp' && (showProgressPanel.hidden || settingsIndex === 0)) {
+				else if (key === 'NavLeft' || key === 'NavRight') {
+					const visible = settingsActionButtons.filter((button) => !button.hidden);
+					const delta = key === 'NavLeft' ? -1 : 1;
+					visible[visible.indexOf(action) + delta]?.focus();
+				} else if (key === 'PageUp' || key === 'PageDown') selectSettingsItem(settingsIndex);
+			} else if (key === 'PageUp' && (progressPanel.hidden || settingsIndex === 0)) {
 				libraryNavActive = true;
 				libraryNavIndex = libraryNavItems.findIndex((item) => item.dataset.libraryFilter === 'settings');
 				action.blur?.();
 				renderLibraryNavigation();
-			} else if (!showProgressPanel.hidden && (key === 'PageUp' || key === 'PageDown')) {
-				selectSettingsShow(settingsIndex + (key === 'PageUp' ? -1 : 1));
-			} else if (!showProgressPanel.hidden && settingsShows.length && (key === 'Enter' || key === 'NavRight')) settingsRestart.focus();
+			} else if (!progressPanel.hidden && (key === 'PageUp' || key === 'PageDown')) {
+				selectSettingsItem(settingsIndex + (key === 'PageUp' ? -1 : 1));
+			} else if (!progressPanel.hidden && settingsItems.length && (key === 'Enter' || key === 'NavRight')) settingsRestart.focus();
 			return;
 		}
 		if (openShow) {
@@ -1178,17 +1500,23 @@
 
 	heroAction.addEventListener('click', activateSelection);
 	detailsClose.addEventListener('click', closeDetails);
-	detailsPlay.addEventListener('click', () => playItem(detailItem));
+	detailsPlay.addEventListener('click', () => playItem(detailItem, openShow, detailResumePosition() > 0));
+	detailsStartOver.addEventListener('click', () => playItem(detailItem, openShow));
 	detailsResume.addEventListener('focus', () => modal.classList.add('resume-focused'));
 	detailsResume.addEventListener('blur', () => modal.classList.remove('resume-focused'));
 	detailsResume.addEventListener('click', () => playItem(resumeEpisode, openShow, true));
 	settingsRestart.addEventListener('click', () => {
-		const show = settingsShows[settingsIndex];
-		if (show) playItem(showEpisodes(show)[0], show);
+		const item = settingsItems[settingsIndex];
+		if (!item) return;
+		if (settingsKind === 'movies') playItem(item);
+		else playItem(showEpisodes(item)[0], item);
 	});
-	clearHistoryButton.addEventListener('click', clearShowHistory);
-	clearHistoryButton.addEventListener('blur', resetClearConfirmation);
-	showProgressButton.addEventListener('click', openShowProgress);
+	resetProgressButton.addEventListener('click', () => changeSettingsHistory('reset'));
+	clearHistoryButton.addEventListener('click', () => changeSettingsHistory('clear'));
+	resetProgressButton.addEventListener('blur', resetHistoryConfirmation);
+	clearHistoryButton.addEventListener('blur', resetHistoryConfirmation);
+	showProgressButton.addEventListener('click', () => openProgressSettings('shows'));
+	movieProgressButton.addEventListener('click', () => openProgressSettings('movies'));
 	settingsBack.addEventListener('click', openSettingsMenu);
 	window.addEventListener('myflix-playback-return', restorePlaybackPage);
 	hero.addEventListener('dblclick', activateSelection);
@@ -1220,6 +1548,9 @@
 		}
 		channelLabel.textContent = `CH ${channelNumber}`;
 		loadStationName();
+		const historyRequest = refreshWatchHistory().catch((error) => {
+			console.warn('Could not load Continue Watching:', error);
+		});
 		try {
 			const response = await window.fs42Api.get(`media-browser/${channelNumber}`);
 			stationTitle.textContent = response.network_name || `Channel ${channelNumber}`;
@@ -1229,6 +1560,7 @@
 				: [];
 			allRows = addMovieGenreRows((response.rows || []).filter((row) => row.items?.length));
 			if (!allRows.length) throw new Error('No movies or shows were found in the configured libraries.');
+			await historyRequest;
 			selectLibrary('all');
 			app.setAttribute('aria-busy', 'false');
 			message.classList.remove('loading');

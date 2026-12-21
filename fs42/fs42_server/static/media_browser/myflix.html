@@ -4,7 +4,7 @@
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<title>Media Browser</title>
-		<link rel="stylesheet" href="media_browser.css" />
+		<link rel="stylesheet" href="media_browser.css?v=show-search" />
 		<script src="../fs42_client.js?v=history-refresh"></script>
 	</head>
 	<body>
@@ -42,7 +42,7 @@
 				</nav>
 				<div id="channel-number" class="channel-number"></div>
 			</header>
-			<section id="library-toolbar" class="library-toolbar" hidden>
+			<section id="movie-toolbar" class="library-toolbar" hidden>
 				<label for="movie-search">Search Movies</label>
 				<input
 					id="movie-search"
@@ -50,6 +50,11 @@
 					placeholder="Search movies by title…"
 					autocomplete="off"
 				/>
+			</section>
+
+			<section id="show-toolbar" class="library-toolbar" hidden>
+				<label for="show-search">Search TV Shows</label>
+				<input id="show-search" type="search" placeholder="Search TV shows by title…" autocomplete="off" />
 			</section>
 
 			<section id="hero" class="hero" aria-live="polite">
@@ -72,14 +77,16 @@
 			<section id="library-settings" class="library-settings" aria-labelledby="settings-title" hidden>
 				<div id="settings-menu">
 					<h1 id="settings-title">Settings</h1>
-					<button id="settings-show-progress" class="settings-show" type="button">Show Progress</button>
+					<button id="settings-show-progress" class="settings-show" type="button">TV Show Progress</button>
+					<button id="settings-movie-progress" class="settings-show" type="button">Movie Progress</button>
 				</div>
-				<section id="show-progress" aria-labelledby="show-progress-title" hidden>
+				<section id="settings-progress" aria-labelledby="settings-progress-title" hidden>
 					<button id="settings-back" class="nav-item" type="button">Back to Settings</button>
-					<h1 id="show-progress-title">Show Progress</h1>
-					<div id="settings-shows" class="settings-shows"></div>
+					<h1 id="settings-progress-title">TV Show Progress</h1>
+					<div id="settings-progress-list" class="settings-shows"></div>
 					<div class="settings-actions" hidden>
 						<button id="settings-restart" class="details-play" type="button">Restart Show</button>
+						<button id="settings-reset-progress" class="details-play" type="button" hidden>Reset Progress</button>
 						<button id="settings-clear-history" class="details-play" type="button">Clear Watch History</button>
 					</div>
 					<p id="history-status" role="status" hidden></p>
@@ -113,6 +120,9 @@
 						<button id="details-play" class="details-play" type="button" hidden>
 							▶ Play
 						</button>
+						<button id="details-start-over" class="details-play" type="button" hidden>
+							Restart
+						</button>
 						<button id="details-resume" class="details-play" type="button" hidden></button>
 					</div>
 				</div>
@@ -145,6 +155,6 @@
 			<span class="loading-spinner" aria-hidden="true"></span>
 			<span class="visually-hidden">Loading your library…</span>
 		</div>
-		<script src="media_browser.js?v=resume-timestamp"></script>
+		<script src="media_browser.js?v=search-result-navigation"></script>
 	</body>
 </html>
