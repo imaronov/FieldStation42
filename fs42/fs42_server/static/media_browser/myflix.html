@@ -5,7 +5,7 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<title>Media Browser</title>
 		<link rel="stylesheet" href="media_browser.css" />
-		<script src="../fs42_client.js"></script>
+		<script src="../fs42_client.js?v=history-refresh"></script>
 	</head>
 	<body>
 		<main id="app" class="app" aria-busy="true">
@@ -35,6 +35,9 @@
 						aria-pressed="false"
 					>
 						TV Shows
+					</button>
+					<button class="nav-item" type="button" data-library-filter="settings" aria-pressed="false">
+						Settings
 					</button>
 				</nav>
 				<div id="channel-number" class="channel-number"></div>
@@ -66,6 +69,22 @@
 				class="rails"
 				aria-label="Movies and television shows"
 			></section>
+			<section id="library-settings" class="library-settings" aria-labelledby="settings-title" hidden>
+				<div id="settings-menu">
+					<h1 id="settings-title">Settings</h1>
+					<button id="settings-show-progress" class="settings-show" type="button">Show Progress</button>
+				</div>
+				<section id="show-progress" aria-labelledby="show-progress-title" hidden>
+					<button id="settings-back" class="nav-item" type="button">Back to Settings</button>
+					<h1 id="show-progress-title">Show Progress</h1>
+					<div id="settings-shows" class="settings-shows"></div>
+					<div class="settings-actions" hidden>
+						<button id="settings-restart" class="details-play" type="button">Restart Show</button>
+						<button id="settings-clear-history" class="details-play" type="button">Clear Watch History</button>
+					</div>
+					<p id="history-status" role="status" hidden></p>
+				</section>
+			</section>
 		</main>
 
 		<div id="details-modal" class="details-modal" hidden>
@@ -94,6 +113,7 @@
 						<button id="details-play" class="details-play" type="button" hidden>
 							▶ Play
 						</button>
+						<button id="details-resume" class="details-play" type="button" hidden></button>
 					</div>
 				</div>
 				<aside
@@ -125,6 +145,6 @@
 			<span class="loading-spinner" aria-hidden="true"></span>
 			<span class="visually-hidden">Loading your library…</span>
 		</div>
-		<script src="media_browser.js"></script>
+		<script src="media_browser.js?v=resume-timestamp"></script>
 	</body>
 </html>

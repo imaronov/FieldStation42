@@ -8,12 +8,15 @@ from html.parser import HTMLParser
 from math import isfinite
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel
 from requests import RequestException
 
 from fs42.nfo_agent import NFOAgent
+from fs42.episode_history import clear_episode_history, episode_history
 from fs42.station_manager import StationManager
+from .player import connected_command_queue
 from .tmdb_helper import TMDB_MOVIE_GENRES, get_tmdb_helper
 from . import tvmaze_helper
 
@@ -193,8 +196,8 @@ def _scan_show_directory(channel_number, library, show_directory, loose_files=No
         metadata, fields = _read_nfo(path)
         season_number, episode_number = _episode_numbers(metadata, path)
         episode_item = _media_item(path, channel_number, library)
-        relative_path = quote(os.path.relpath(path, library["path"]).replace(os.sep, "/"), safe="/")
-        media_url = f"{library['id']}/{relative_path}"
+        relative_path = os.path.relpath(path, library["path"]).replace(os.sep, "/")
+        media_url = f"{library['id']}/{quote(relative_path, safe='/')}"
         series = metadata.get("show_title") or show_title
         filename_series = re.match(r"(.+ \(\d{4}\)) - S\d{1,3}E\d{1,3}(?:(?:-E|E)\d{1,3})*(?: - |\.)", os.path.basename(path), re.I)
         episode_item.update(
@@ -204,6 +207,8 @@ def _scan_show_directory(channel_number, library, show_directory, loose_files=No
                 "tvmaze_query": tvmaze_id_query or (filename_series[1] if filename_series else tvmaze_show_query if not loose_files else series),
                 "season": season_number,
                 "episode": episode_number,
+                "episode_path": relative_path,
+                "history_path": os.path.abspath(path),
                 "title": fields.get("title") or _episode_title_from_filename(path),
                 "runtime_url": f"/media-browser/{channel_number}/runtime/{media_url}",
                 "screenshot_url": f"/media-browser/{channel_number}/screenshot/{media_url}",
@@ -229,6 +234,7 @@ def _scan_show_directory(channel_number, library, show_directory, loose_files=No
         genres = [genres]
     return {
         "type": "show",
+        "library_id": library["id"],
         "title": show_title,
         "info": str(show_metadata.get("year", "")),
         "description": show_metadata.get("plot", ""),
@@ -377,6 +383,49 @@ def _episode_video_path(channel_number, library_id, video_path):
     if not is_inside_library or not _is_video_file(candidate) or not os.path.isfile(candidate):
         raise HTTPException(status_code=404, detail="Episode not found")
     return candidate
+
+
+class EpisodePlaybackRequest(BaseModel):
+    library_id: str
+    episode_paths: list[str]
+    resume: bool = False
+
+
+@router.get("/{channel_number}/episode-history")
+def get_episode_history(channel_number: int):
+    station = StationManager().station_by_channel(channel_number)
+    if station is None:
+        raise HTTPException(status_code=404, detail="Channel not found")
+    return episode_history(station["network_name"])
+
+
+@router.post("/{channel_number}/clear-episode-history")
+def clear_show_history(channel_number: int, show: EpisodePlaybackRequest):
+    station = StationManager().station_by_channel(channel_number)
+    if station is None:
+        raise HTTPException(status_code=404, detail="Channel not found")
+    if not show.episode_paths:
+        raise HTTPException(status_code=400, detail="Select a show to clear")
+    paths = [_episode_video_path(channel_number, show.library_id, path) for path in show.episode_paths]
+    clear_episode_history(station["network_name"], paths)
+    return {"success": True}
+
+
+@router.post("/{channel_number}/play-episodes")
+def play_episodes(channel_number: int, playback: EpisodePlaybackRequest, request: Request):
+    if not playback.episode_paths:
+        raise HTTPException(status_code=400, detail="Select an episode to play")
+    paths = [
+        _episode_video_path(channel_number, playback.library_id, path)
+        for path in playback.episode_paths
+    ]
+    connected_command_queue(request).put({
+        "command": "play_episodes",
+        "channel_number": channel_number,
+        "episode_paths": paths,
+        "resume": playback.resume,
+    })
+    return {"success": True}
 
 
 @router.get("/{channel_number}/runtime/{library_id}/{video_path:path}")
