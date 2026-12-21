@@ -54,11 +54,12 @@
 
 	let allRows = [];
 	let rows = [];
-	let tmdbMovieGenres = [];
 	let rowIndex = 0;
 	let itemIndexes = [];
 	let libraryFilter = 'all';
-	let tmdbGenresLoading = false;
+	let catalogRefreshPending = false;
+	let catalogRevision = null;
+	let catalogPoll = 0;
 	let libraryNavActive = false;
 	let libraryNavIndex = 0;
 	let selecting = false;
@@ -210,96 +211,6 @@
 		return card;
 	}
 
-	function refreshCardAt(item, targetRow, targetItem) {
-		const card = document.querySelector(
-			`.media-card[data-row="${targetRow}"][data-item="${targetItem}"]`,
-		);
-		if (!item || !card) return;
-
-		const cardDisplayTitle = item.tmdb_title || item.title;
-		card.setAttribute('aria-label', cardDisplayTitle);
-		const title = card.querySelector('.card-title');
-		if (title) title.textContent = cardDisplayTitle;
-
-		let rating = card.querySelector('.card-tmdb');
-		const tmdbRating = Number(item.tmdb_rating);
-		if (Number.isFinite(tmdbRating) && tmdbRating > 0) {
-			if (!rating) {
-				rating = document.createElement('span');
-				rating.className = 'card-tmdb';
-				card.querySelector('.card-label')?.appendChild(rating);
-			}
-			rating.textContent = `TMDB ★ ${tmdbRating.toFixed(1)}`;
-		} else {
-			rating?.remove();
-		}
-
-		if (item.image_url && !card.querySelector('img')) {
-			const image = document.createElement('img');
-			image.src = item.image_url;
-			image.alt = '';
-			image.loading = 'lazy';
-			image.addEventListener('error', () => image.remove());
-			card.querySelector('.fallback')?.remove();
-			card.insertBefore(image, card.querySelector('.card-label'));
-		}
-	}
-
-	function refreshCard(item) {
-		rows.forEach((row, targetRow) => {
-			row.items.forEach((candidate, targetItem) => {
-				if (candidate === item) refreshCardAt(item, targetRow, targetItem);
-			});
-		});
-	}
-
-	async function enrichMovieFromTmdb(item) {
-		try {
-			const response = await window.fs42Api.get(
-				`media-browser/${channelNumber}/tmdb?title=${encodeURIComponent(item.tmdb_query || item.title)}`,
-			);
-			const movie = response.movie;
-			if (!movie) return;
-			item.tmdb_id = movie.tmdb_id;
-			item.tmdb_title = movie.title;
-			item.tmdb_rating = movie.vote_average;
-			if (!item.genres?.length && movie.genres?.length) item.genres = movie.genres;
-			if (!item.image_url) item.image_url = movie.poster_url;
-			if (!item.description) item.description = movie.overview || '';
-			if (!item.year && movie.release_date)
-				item.year = movie.release_date.slice(0, 4);
-			if (!item.info) item.info = item.year || '';
-			refreshCard(item);
-			if (currentItem() === item) updateHero();
-		} catch (error) {
-			console.warn(`TMDB lookup failed for ${item.title}:`, error);
-		}
-	}
-
-	async function enrichMoviesFromTmdb() {
-		tmdbGenresLoading = true;
-		if (libraryFilter === 'all') renderTmdbGenreSkeletonRails();
-		const movieItems = new Set();
-		allRows.forEach((row) => {
-			if (row.kind !== 'movies' || row.genreRail) return;
-			row.items.forEach((item) => movieItems.add(item));
-		});
-		const queue = Array.from(movieItems);
-		let nextIndex = 0;
-		const worker = async () => {
-			while (nextIndex < queue.length) {
-				await enrichMovieFromTmdb(queue[nextIndex++]);
-			}
-		};
-		await Promise.all(
-			Array.from({ length: Math.min(4, queue.length) }, () => worker()),
-		);
-		tmdbGenresLoading = false;
-		allRows = addMovieGenreRows(allRows.filter((row) => !row.genreRail));
-		if (libraryFilter === 'all' && modal.hidden && !selecting) selectLibrary('all');
-		if (libraryFilter === 'settings' && !displayPanel.hidden) renderDisplayCategories();
-	}
-
 	function renderSkeletonRails() {
 		railsElement.replaceChildren();
 		railsElement.classList.add('skeleton-rails');
@@ -319,39 +230,6 @@
 			rail.append(title, strip);
 			railsElement.appendChild(rail);
 		}
-	}
-
-	function renderTmdbGenreSkeletonRails() {
-		document.querySelectorAll('.tmdb-genre-skeleton').forEach((rail) => rail.remove());
-		if (!tmdbGenresLoading || libraryFilter !== 'all') return;
-		const existingGenres = new Set(
-			allRows
-				.filter((row) => row.genreRail)
-				.map((row) => row.title.toLocaleLowerCase()),
-		);
-		const firstShowIndex = rows.findIndex((row) => row.kind === 'shows');
-		const anchor = firstShowIndex >= 0
-			? railsElement.querySelector(`.rail[data-row="${firstShowIndex}"]`)
-			: null;
-		tmdbMovieGenres
-			.filter((genre) => !existingGenres.has(genre.toLocaleLowerCase())
-				&& homeCategoryVisible(movieGenreId(genre)))
-			.forEach((genre) => {
-				const rail = document.createElement('section');
-				rail.className = 'rail tmdb-genre-skeleton';
-				rail.setAttribute('aria-hidden', 'true');
-				const title = document.createElement('h2');
-				title.textContent = genre;
-				const strip = document.createElement('div');
-				strip.className = 'card-strip';
-				for (let card = 0; card < 7; card += 1) {
-					const placeholder = document.createElement('div');
-					placeholder.className = 'skeleton-card';
-					strip.appendChild(placeholder);
-				}
-				rail.append(title, strip);
-				railsElement.insertBefore(rail, anchor);
-			});
 	}
 
 	function renderRow(row, targetRow) {
@@ -421,7 +299,10 @@
 		return [...sourceRows.slice(0, insertAt), ...genreRows, ...sourceRows.slice(insertAt)];
 	}
 
-	function selectLibrary(filter) {
+	function selectLibrary(filter, preserveSelection = false) {
+		const previousRow = preserveSelection ? rows[rowIndex]?.id : null;
+		const previousItem = preserveSelection ? currentItem() : null;
+		const scrollTop = preserveSelection ? railsElement.scrollTop : 0;
 		libraryFilter = filter;
 		const search = librarySearches.get(filter);
 		const query = search?.input.value.trim().toLocaleLowerCase();
@@ -452,15 +333,20 @@
 			const continueRow = continueWatchingRow();
 			if (continueRow.items.length) rows.unshift(continueRow);
 		}
-		rowIndex = 0;
+		rowIndex = Math.max(0, rows.findIndex((row) => row.id === previousRow));
 		itemIndexes = rows.map(() => 0);
+		if (previousItem && rows[rowIndex]?.id === previousRow) {
+			itemIndexes[rowIndex] = Math.max(0, rows[rowIndex].items.findIndex((item) =>
+				item.library_id === previousItem.library_id
+				&& (item.video_path || item.title) === (previousItem.video_path || previousItem.title)));
+		}
 		renderLibraryNavigation();
 		renderRows();
-		if (filter === 'all' && tmdbGenresLoading) renderTmdbGenreSkeletonRails();
 		message.hidden = true;
 		if (rows.length) {
-			renderSelection();
+			renderSelection(!preserveSelection);
 		} else renderEmptyLibrary(filter);
+		if (preserveSelection) railsElement.scrollTop = scrollTop;
 	}
 
 	function renderEmptyLibrary(filter) {
@@ -592,13 +478,27 @@
 	const detailsResume = document.getElementById('details-resume');
 	const librarySettings = document.getElementById('library-settings');
 	const settingsMenu = document.getElementById('settings-menu');
+	const refreshCatalogButton = document.getElementById('settings-refresh-catalog');
+	const clearCatalogButton = document.getElementById('settings-clear-cache');
+	const clearCatalogLabel = document.getElementById('clear-cache-label');
+	const catalogStatus = document.getElementById('catalog-status');
+	const catalogProgress = document.getElementById('catalog-progress');
+	const catalogPollingKey = `myflix-catalog-polling:${channelNumber}`;
+	const catalogPolling = { threads: 4, pause: 0 };
+	const catalogPollFields = new Map([
+		[document.getElementById('catalog-threads'), { key: 'threads', increment: 1 }],
+		[document.getElementById('catalog-pause'), { key: 'pause', increment: 100 }],
+	]);
+	loadCatalogPollingSettings();
+	let catalogActionInFlight = false;
+	let confirmCatalogClear = false;
 	const progressPanel = document.getElementById('settings-progress');
 	const progressTitle = document.getElementById('settings-progress-title');
 	const showProgressButton = document.getElementById('settings-show-progress');
 	const movieProgressButton = document.getElementById('settings-movie-progress');
 	const displayButton = document.getElementById('settings-display');
 	const autoplaySwitch = document.getElementById('settings-autoplay');
-	const settingsMenuButtons = Array.from(settingsMenu.querySelectorAll('button'));
+	const settingsMenuControls = Array.from(settingsMenu.querySelectorAll('button, input'));
 	const countdown = document.getElementById('autoplay-countdown');
 	const countdownTime = document.getElementById('autoplay-time');
 	const countdownEpisode = document.getElementById('autoplay-episode');
@@ -616,7 +516,7 @@
 	const displayBack = document.getElementById('display-back');
 	const displayCategories = document.getElementById('display-categories');
 	const displayStatus = document.getElementById('display-status');
-	let selectedSettingsButton = settingsMenuButtons[0];
+	let selectedSettingsButton = settingsMenuControls[0];
 	let settingsFocusedControl = null;
 
 	function markSettingsFocus(control) {
@@ -631,9 +531,41 @@
 	}
 
 	librarySettings.addEventListener('focusin', (event) => {
-		if (event.target.matches('button')) markSettingsFocus(event.target);
+		if (event.target.matches('button, input')) markSettingsFocus(event.target);
 	});
 	const settingsBack = document.getElementById('settings-back');
+
+	function catalogPollingValue(input, value, fallback) {
+		const number = typeof value === 'number' ? value : Number.NaN;
+		return Number.isFinite(number)
+			? Math.max(Number(input.min), Math.min(Number(input.max), Math.trunc(number)))
+			: fallback;
+	}
+
+	function loadCatalogPollingSettings() {
+		let saved;
+		try {
+			saved = JSON.parse(localStorage.getItem(catalogPollingKey));
+		} catch (error) {
+			console.warn('Could not load catalog polling settings:', error);
+		}
+		for (const [input, { key }] of catalogPollFields) {
+			catalogPolling[key] = catalogPollingValue(input, saved?.[key], catalogPolling[key]);
+			input.value = catalogPolling[key];
+			input.addEventListener('change', () => saveCatalogPollingField(input, input.valueAsNumber));
+		}
+	}
+
+	function saveCatalogPollingField(input, value) {
+		const { key } = catalogPollFields.get(input);
+		catalogPolling[key] = catalogPollingValue(input, value, catalogPolling[key]);
+		input.value = catalogPolling[key];
+		try {
+			localStorage.setItem(catalogPollingKey, JSON.stringify(catalogPolling));
+		} catch (error) {
+			console.warn('Could not save catalog polling settings:', error);
+		}
+	}
 	const settingsList = document.getElementById('settings-progress-list');
 	const settingsActions = librarySettings.querySelector('.settings-actions');
 	const settingsRestart = document.getElementById('settings-restart');
@@ -1159,11 +1091,16 @@
 	let episodeRuntimeObserver;
 
 	async function loadEpisodeRuntime(episode) {
+		if (episode.runtime_seconds > 0) return episode.runtime_seconds;
 		if (!episode.runtime_url) return null;
 		episode.runtimeRequest ??= fetch(episode.runtime_url)
 			.then((response) => response.ok ? response.json() : null)
 			.catch(() => null);
 		const runtime = await episode.runtimeRequest;
+		if (Number.isFinite(runtime?.seconds) && runtime.seconds > 0) {
+			episode.runtime_seconds = runtime.seconds;
+			return runtime.seconds;
+		}
 		if (Number.isInteger(runtime?.minutes) && runtime.minutes > 0) return runtime.minutes * 60;
 		delete episode.runtimeRequest;
 		return null;
@@ -1171,7 +1108,7 @@
 
 	async function showEpisodeRuntime(info, episode) {
 		const duration = await loadEpisodeRuntime(episode);
-		if (duration) info.append(` • ${duration / 60} min`);
+		if (duration) info.append(` • ${Math.max(1, Math.round(duration / 60))} min`);
 	}
 
 	function episodePositionLabel(seconds) {
@@ -1236,6 +1173,7 @@
 		clearPlaybackView();
 		selecting = false;
 		message.hidden = true;
+		applyPendingCatalog();
 		try {
 			if (!(await refreshWatchHistory())) return;
 			updateEpisodeIndicators();
@@ -1386,11 +1324,9 @@
 		let metadata;
 		if (query && Number.isInteger(item.episode) && item.episode > 0) {
 			const params = new URLSearchParams({ show: query, season: item.season ?? 0, number: item.episode });
-			try {
-				metadata = await window.fs42Api.get(`media-browser/${channelNumber}/episode-metadata?${params}`);
-			} catch (_) {
-				// Local metadata and artwork remain available when TVmaze has no match.
-			}
+			metadata = await window.fs42Api
+				.get(`media-browser/${channelNumber}/episode-metadata?${params}`, { cache: 'no-store' })
+				.catch(() => null);
 		}
 		if (detailItem !== item || modal.hidden) return;
 		setEpisodeImage(item, metadata?.image_url);
@@ -1464,6 +1400,7 @@
 		modal.classList.remove('item-detail-open', 'episode-detail-open');
 		detailItem = null;
 		openShow = null;
+		applyPendingCatalog();
 	}
 
 	function moveSeason(step) {
@@ -1539,6 +1476,10 @@
 		) return;
 		event.preventDefault();
 		const key = ({ ArrowUp: 'PageUp', ArrowDown: 'PageDown', ArrowLeft: 'NavLeft', ArrowRight: 'NavRight' })[event.key] || event.key;
+		if (libraryFilter === 'settings' && key === 'Escape' && confirmCatalogClear) {
+			resetCatalogConfirmation();
+			return;
+		}
 		if (libraryFilter === 'settings' && key === 'Escape' && confirmHistoryAction) {
 			resetHistoryConfirmation();
 			return;
@@ -1597,10 +1538,19 @@
 				return;
 			}
 			if (!settingsMenu.hidden) {
-				const index = Math.max(0, settingsMenuButtons.indexOf(action));
+				const index = Math.max(0, settingsMenuControls.indexOf(action));
+				const control = settingsMenuControls[index];
+				const field = catalogPollFields.get(control);
+				if (field && (key === 'NavLeft' || key === 'NavRight')) {
+					saveCatalogPollingField(control, catalogPolling[field.key] + (key === 'NavLeft' ? -field.increment : field.increment));
+					return;
+				}
 				const up = key === 'NavLeft' || key === 'PageUp';
 				const down = key === 'NavRight' || key === 'PageDown';
-				if (key === 'Enter') settingsMenuButtons[index].click();
+				if (key === 'Enter') {
+					if (field) saveCatalogPollingField(control, control.valueAsNumber);
+					else control.click();
+				}
 				else if (key === 'PageUp' && index === 0) {
 					libraryNavActive = true;
 					libraryNavIndex = libraryNavItems.findIndex((item) => item.dataset.libraryFilter === 'settings');
@@ -1608,8 +1558,8 @@
 					action?.blur();
 					renderLibraryNavigation();
 				} else if (up || down) {
-					const next = Math.max(0, Math.min(index + (up ? -1 : 1), settingsMenuButtons.length - 1));
-					focusSettingsControl(settingsMenuButtons[next]);
+					const next = Math.max(0, Math.min(index + (up ? -1 : 1), settingsMenuControls.length - 1));
+					focusSettingsControl(settingsMenuControls[next]);
 				}
 				return;
 			}
@@ -1714,6 +1664,9 @@
 		}
 	});
 	countdownCancel.addEventListener('click', cancelAutoplayCountdown);
+	refreshCatalogButton.addEventListener('click', () => manageCatalogCache('refresh'));
+	clearCatalogButton.addEventListener('click', () => manageCatalogCache('clear'));
+	clearCatalogButton.addEventListener('blur', resetCatalogConfirmation);
 	window.addEventListener('myflix-episode-countdown', showAutoplayCountdown);
 	window.addEventListener('myflix-playback-return', restorePlaybackPage);
 	hero.addEventListener('dblclick', activateSelection);
@@ -1734,6 +1687,109 @@
 		}
 	}
 
+	function applyPendingCatalog() {
+		if (!catalogRefreshPending || !modal.hidden || selecting) return;
+		catalogRefreshPending = false;
+		if (libraryFilter === 'settings') {
+			if (!displayPanel.hidden) renderDisplayCategories();
+			else if (!progressPanel.hidden) refreshSettingsItems();
+		} else selectLibrary(libraryFilter, true);
+	}
+
+	function acceptCatalogRows(response) {
+		if (!Array.isArray(response.rows) || response.revision === catalogRevision) return;
+		catalogRevision = response.revision;
+		allRows = addMovieGenreRows(response.rows.filter((row) => row.items?.length));
+		catalogRefreshPending = true;
+		applyPendingCatalog();
+	}
+
+	async function pollCatalogStatus(url, threads) {
+		let latest;
+		const checks = Array.from({ length: threads }, async () => {
+			latest = await window.fs42Api.get(`${url}&status_only=true`, { cache: 'no-store' });
+		});
+		const results = await Promise.allSettled(checks);
+		if (!latest) throw results[0].reason;
+		return latest;
+	}
+
+	async function waitForCatalogRefresh(response, reportProgress = null) {
+		const poll = ++catalogPoll;
+		while (response.refreshing && response.revision) {
+			reportProgress?.(response.progress);
+			const interval = reportProgress ? catalogPolling.pause : 1000;
+			if (interval > 0) await new Promise((resolve) => setTimeout(resolve, interval));
+			if (poll !== catalogPoll) return;
+			const url = `media-browser/${channelNumber}?since=${encodeURIComponent(catalogRevision || 'missing')}`;
+			response = reportProgress
+				? await pollCatalogStatus(url, catalogPolling.threads)
+				: await window.fs42Api.get(url, { cache: 'no-store' });
+			if (poll !== catalogPoll) return;
+			if (reportProgress && response.revision !== catalogRevision) {
+				response = await window.fs42Api.get(url, { cache: 'no-store' });
+			}
+			if (poll !== catalogPoll) return;
+			acceptCatalogRows(response);
+		}
+		if (response.refresh_error) throw new Error(response.refresh_error);
+	}
+
+	function resetCatalogConfirmation() {
+		if (confirmCatalogClear) catalogStatus.hidden = true;
+		confirmCatalogClear = false;
+		clearCatalogLabel.textContent = 'Clear Cache';
+	}
+
+	function updateCatalogProgress(progress) {
+		const media = { metadata: 'movies', episodes: 'episodes', durations: 'durations' }[progress?.phase];
+		if (media && progress.total > 0) {
+			catalogProgress.max = progress.total;
+			catalogProgress.value = progress.completed;
+			const percent = Math.floor(progress.completed * 100 / progress.total);
+			const count = `${percent}% · ${progress.completed} of ${progress.total} ${media} checked`;
+			catalogStatus.textContent = progress.title ? `${count} · Checking ${progress.title}` : count;
+		} else {
+			catalogProgress.removeAttribute('value');
+		}
+	}
+
+	async function manageCatalogCache(action) {
+		if (catalogActionInFlight) return;
+		if (action === 'clear' && !confirmCatalogClear) {
+			confirmCatalogClear = true;
+			clearCatalogLabel.textContent = 'Confirm Clear Cache';
+			catalogStatus.textContent = 'Deletes cached catalog and metadata. Keeps watch history. Press OK to confirm.';
+			catalogStatus.hidden = false;
+			return;
+		}
+		resetCatalogConfirmation();
+		catalogActionInFlight = true;
+		const clear = action === 'clear';
+		catalogStatus.textContent = clear ? 'Clearing the cache…' : 'Scanning for library changes…';
+		catalogStatus.hidden = false;
+		catalogProgress.removeAttribute('value');
+		catalogProgress.hidden = clear;
+		try {
+			if (clear) ++catalogPoll;
+			const query = clear ? '' : `?threads=${catalogPolling.threads}`;
+			const response = await window.fs42Api.post(`media-browser/${channelNumber}/catalog-cache/${action}${query}`, {});
+			if (clear) {
+				catalogRevision = null;
+				catalogRefreshPending = false;
+				catalogStatus.textContent = 'Cache cleared. Select Refresh Catalog to reload missing data.';
+			} else {
+				await waitForCatalogRefresh(response, updateCatalogProgress);
+				catalogStatus.textContent = 'Catalog refreshed. Metadata and durations are cached.';
+			}
+		} catch (error) {
+			catalogStatus.textContent = error.detail || error.message || 'Could not refresh the catalog.';
+		} finally {
+			catalogProgress.hidden = true;
+			catalogActionInFlight = false;
+		}
+	}
+
 	async function loadCatalog() {
 		renderSkeletonRails();
 		if (!Number.isInteger(channelNumber)) {
@@ -1749,21 +1805,18 @@
 			console.warn('Could not load Continue Watching:', error);
 		});
 		try {
-			const response = await window.fs42Api.get(`media-browser/${channelNumber}`);
+			const response = await window.fs42Api.get(`media-browser/${channelNumber}`, { cache: 'no-store' });
 			stationTitle.textContent = response.network_name || `Channel ${channelNumber}`;
 			document.title = `${stationTitle.textContent} · Media Browser`;
-			tmdbMovieGenres = Array.isArray(response.tmdb_movie_genres)
-				? response.tmdb_movie_genres.filter((genre) => typeof genre === 'string' && genre.trim())
-				: [];
 			allRows = addMovieGenreRows((response.rows || []).filter((row) => row.items?.length));
-			if (!allRows.length) throw new Error('No movies or shows were found in the configured libraries.');
-			await historyRequest;
+			catalogRevision = response.revision;
 			selectLibrary('all');
 			app.setAttribute('aria-busy', 'false');
 			message.classList.remove('loading');
 			message.hidden = true;
+			waitForCatalogRefresh(response).catch((error) => console.warn('Could not refresh the cached MyFlix catalog:', error));
+			await historyRequest;
 			await restoreSavedPlaybackView();
-			enrichMoviesFromTmdb();
 		} catch (error) {
 			railsElement.replaceChildren();
 			railsElement.classList.remove('skeleton-rails');

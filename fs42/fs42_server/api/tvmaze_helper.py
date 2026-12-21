@@ -1,6 +1,7 @@
 """TVmaze show and episode lookups."""
 
 import re
+from threading import local
 from time import sleep
 from functools import lru_cache
 
@@ -9,6 +10,7 @@ import requests
 from . import tvdb_helper
 
 BASE_URL = "https://api.tvmaze.com"
+_worker = local()
 
 
 class EpisodeOrderError(ValueError):
@@ -20,10 +22,12 @@ def title_key(title):
 
 
 def _get(path, **params):
+    if not hasattr(_worker, "session"):
+        _worker.session = requests.Session()
     for attempt in range(3):
         delay = (2, 5, 0)[attempt]
         try:
-            response = requests.get(f"{BASE_URL}{path}", params=params, timeout=5)
+            response = _worker.session.get(f"{BASE_URL}{path}", params=params, timeout=5)
         except (requests.Timeout, requests.ConnectionError):
             if not delay:
                 raise
@@ -135,13 +139,16 @@ def season_episodes(show, season, config):
     return tvdb_helper.season_episodes(series_id, selection, season, key, config.get("tvdb_pin"))
 
 
-def get_episode(show, season, number, config, *, include_metadata=False):
+def get_episode(show, season, number, config, *, include_metadata=False, use_episode_list=False):
     order = _order(show, config)
     if order is None:
-        if not include_metadata:
+        if not include_metadata or use_episode_list:
             matches = [item for item in list_episodes(show["id"])
                        if item.get("season") == season and item.get("number") == number]
-            return matches[0] if len(matches) == 1 else None
+            if len(matches) == 1:
+                return matches[0]
+            if not include_metadata:
+                return None
         return _aired_episode(show["id"], season, number)
 
     matches = [item for item in season_episodes(show, season, config) if item.get("number") == number]
@@ -165,3 +172,11 @@ def get_episode(show, season, number, config, *, include_metadata=False):
         if len(same_day) == 1:
             return same_day[0]
     return {"name": episode.get("name"), "summary": episode.get("overview")}
+
+
+def clear_metadata_cache():
+    search_shows.cache_clear()
+    _aired_episode.cache_clear()
+    list_episodes.cache_clear()
+    _alternate_episodes.cache_clear()
+    tvdb_helper.season_episodes.cache_clear()

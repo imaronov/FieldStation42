@@ -4,6 +4,9 @@ TMDB (The Movie Database) API helper for fetching movie metadata.
 import requests
 import logging
 import json
+import os
+import tempfile
+import threading
 from typing import Optional, Dict, Any
 from pathlib import Path
 from fs42.station_manager import StationManager
@@ -38,6 +41,19 @@ TMDB_MOVIE_GENRES = {
 # Cache directory for TMDB results
 CACHE_DIR = Path("catalog/.tmdb_cache")
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+_cache_lock = threading.Lock()
+_cache_generation = 0
+
+
+def clear_movie_metadata_cache():
+    global _cache_generation
+    with _cache_lock:
+        if CACHE_DIR.is_symlink():
+            raise OSError("TMDB cache directory must not be a symbolic link")
+        _cache_generation += 1
+        for entry in CACHE_DIR.glob("*.json"):
+            if entry.is_file() or entry.is_symlink():
+                entry.unlink(missing_ok=True)
 
 
 class TMDBHelper:
@@ -123,15 +139,29 @@ class TMDBHelper:
                 logger.warning(f"Failed to load cache for '{title}': {e}")
         return None
 
-    def _save_to_cache(self, title: str, data: Dict[str, Any]):
+    def _save_to_cache(self, title: str, data: Dict[str, Any], generation: int):
         """Save TMDB data to cache."""
         cache_path = self._get_cache_path(title)
+        temporary = None
         try:
-            with open(cache_path, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2)
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=CACHE_DIR, delete=False) as f:
+                temporary = Path(f.name)
+                json.dump(data, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+            with _cache_lock:
+                if generation != _cache_generation:
+                    return
+                os.replace(temporary, cache_path)
             logger.info(f"Saved TMDB data to cache for '{title}'")
         except Exception as e:
             logger.warning(f"Failed to save cache for '{title}': {e}")
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def get_cached_movie(self, title: str) -> Optional[Dict[str, Any]]:
+        """Return a cached match or no-match marker without accessing TMDB."""
+        return self._load_from_cache(title)
 
     def search_movie(self, title: str) -> Optional[Dict[str, Any]]:
 
@@ -143,8 +173,11 @@ class TMDBHelper:
         clean_title, year = self._parse_title_and_year(title)
 
         # Check cache first (using original title as cache key)
+        generation = _cache_generation
         cached = self._load_from_cache(title)
         if cached:
+            if cached.get("no_match"):
+                return None
             if "genres" not in cached and cached.get("tmdb_id"):
                 details = self.get_movie_details(cached["tmdb_id"])
                 if details:
@@ -153,7 +186,7 @@ class TMDBHelper:
                         for genre in details.get("genres", [])
                         if isinstance(genre, dict) and genre.get("name")
                     ]
-                    self._save_to_cache(title, cached)
+                    self._save_to_cache(title, cached, generation)
             return cached
 
         # Search TMDB
@@ -181,6 +214,7 @@ class TMDBHelper:
 
             if not results:
                 logger.info(f"No TMDB results found for '{clean_title}'" + (f" ({year})" if year else ""))
+                self._save_to_cache(title, {"no_match": True}, generation)
                 return None
 
             # Get the first (best) match
@@ -206,7 +240,7 @@ class TMDBHelper:
             }
 
             # Save to cache
-            self._save_to_cache(title, movie_data)
+            self._save_to_cache(title, movie_data, generation)
 
             logger.info(f"Found TMDB match for '{title}': {movie_data['title']} ({movie_data['release_date'][:4] if movie_data['release_date'] else 'N/A'})")
 
