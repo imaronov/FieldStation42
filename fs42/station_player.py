@@ -1,19 +1,24 @@
 from enum import Enum
+from math import ceil, isfinite
+from urllib.parse import urlsplit
 import logging
 
 import multiprocessing
 import time
 import datetime
+import sqlite3
 import json
 import os
 import glob
 import random
+import sqlite3
 import logging
 import time
 from python_mpv_jsonipc import MPV
 
 from fs42.guide_tk import guide_channel_runner, GuideCommands
 from fs42.autobump_agent import AutoBumpAgent
+from fs42.episode_history import episode_resume_position, record_episode
 
 from fs42.reception import (
     ReceptionStatus,
@@ -245,6 +250,7 @@ class StationPlayer:
         self.skip_reception_check = False
         self.web_process = None
         self.web_queue = None
+        self._parked_myflix = None
         self.parental_controls_process = None
         self.parental_controls_queue = None
         self.parental_unlocked_network = None
@@ -634,7 +640,7 @@ class StationPlayer:
         message = "TECHNICAL DIFFICULTIES"
         if self.station_config:
             message = self.station_config.get("stream_down_message", message)
-        self._l.warning(f"Stream down — showing fallback: {message}")
+        self._l.warning(f"Stream down â€” showing fallback: {message}")
         try:
             self.mpv.command("playlist-clear")
             self.mpv.stop()
@@ -647,26 +653,13 @@ class StationPlayer:
 
     def shutdown(self):
         self.current_playing_file_path = None
-        # Terminate any running web process
-        if self.web_process and self.web_process.is_alive():
-            self._l.info("Terminating web process")
-            try:
-                if self.web_queue:
-                    self.web_queue.put("hide_window")
-                self.web_process.join(timeout=2)
-            except Exception:
-                pass
-
-            # Check if process is still alive and has valid _popen
-            if self.web_process and hasattr(self.web_process, '_popen') and self.web_process._popen and self.web_process.is_alive():
-                try:
-                    self.web_process.terminate()
-                    self.web_process.join(timeout=1)
-                except Exception:
-                    pass
-
+        self._close_web_renderer(self.web_process, self.web_queue)
         self.web_process = None
         self.web_queue = None
+        if self._parked_myflix is not None:
+            _, process, queue = self._parked_myflix
+            self._parked_myflix = None
+            self._close_web_renderer(process, queue)
 
         self._close_parental_controls_overlay()
 
@@ -873,7 +866,77 @@ class StationPlayer:
             f"playback may be starting from the wrong position"
         )
 
-    def play_and_wait(self, file_path):
+    def play_episodes(self, paths, resume=False):
+        station = self.station_config["network_name"]
+        start_seconds = 0
+        if resume and paths:
+            try:
+                start_seconds = episode_resume_position(station, paths[0])
+            except sqlite3.Error:
+                self._l.exception("Could not read resume position for %s", paths[0])
+        # Keep the video loaded at EOF so a natural end can be distinguished
+        # from a load failure or the player going idle for another reason.
+        keep_open = self.mpv.keep_open
+        loop_file = self.mpv.loop_file
+        try:
+            self.mpv.keep_open = "yes"
+            self.mpv.loop_file = "no"
+            for index, path in enumerate(paths):
+                if index:
+                    outcome = self._wait_for_next_episode(path)
+                    if outcome is not None:
+                        self.stop_player()
+                        return outcome
+                self.stop_player()
+                outcome = self.play_and_wait(path, episode_station=station, start_seconds=start_seconds)
+                if outcome is not None:
+                    return outcome
+                start_seconds = 0
+            self.stop_player()
+            return PlayerOutcome(PlayerState.SUCCESS)
+        finally:
+            self.mpv.keep_open = keep_open
+            self.mpv.loop_file = loop_file
+
+    def _wait_for_next_episode(self, path, seconds=5):
+        queue = self.web_queue if self.web_process and self.web_process.is_alive() else None
+        deadline = time.monotonic() + seconds
+        last_remaining = None
+        outcome = None
+        try:
+            while True:
+                response = self.input_check_fn()
+                if response:
+                    if response.status != PlayerState.SUCCESS:
+                        outcome = response
+                        break
+                    if response.payload in ("web_key:Enter", "web_key:Escape", "mpv_command:ppv_stop"):
+                        outcome = PlayerOutcome(PlayerState.SUCCESS)
+                        break
+                remaining = ceil(deadline - time.monotonic())
+                if remaining <= 0:
+                    break
+                if remaining != last_remaining:
+                    if queue is not None:
+                        queue.put({"command": "episode_countdown", "path": path, "seconds": remaining})
+                    else:
+                        self.show_text(f"Next episode in {remaining} · Stop to cancel", 1000)
+                    last_remaining = remaining
+                time.sleep(0.05)
+        finally:
+            if queue is not None:
+                queue.put({"command": "episode_countdown", "seconds": 0})
+                if outcome is None:
+                    queue.put("suspend_window")
+        return outcome
+
+    def _record_episode(self, station, path, finished, position_seconds=0):
+        try:
+            record_episode(station, path, finished, position_seconds)
+        except sqlite3.Error:
+            self._l.exception("Could not save episode history for %s", path)
+
+    def play_and_wait(self, file_path, episode_station=None, start_seconds=0):
         self._l.info(f"Play and wait on file {file_path}")
         self._close_now_playing()
         self.mpv.vf = ""
@@ -882,8 +945,8 @@ class StationPlayer:
             self._active_afx = None
         self._clear_ppv_pause()
         self.mpv.command("playlist-clear")
+        self.mpv.loop_playlist = "no" if episode_station else "inf"
         self.mpv.command("loadfile", file_path, "replace")
-        self.mpv.loop_playlist = "inf"
         self.current_playing_file_path = file_path
 
         if self.station_config:
@@ -906,7 +969,11 @@ class StationPlayer:
         except Exception as e:
             self._l.warning(f"Could not start NFO overlay: {e}")
 
-        # this will keep going until channel change or other interrupt
+        started = False
+        seek_timeout = StationManager().server_conf.get("video_seek_timeout", 10)
+        start_deadline = time.monotonic() + seek_timeout
+        next_checkpoint = 0
+        saved_position = None
         while True:
             time.sleep(0.05)
             self._update_playback_progress()
@@ -916,16 +983,42 @@ class StationPlayer:
                     response.status == PlayerState.SUCCESS
                     and response.payload == "mpv_command:ppv_stop"
                 ):
+                    if started:
+                        self._save_episode_progress(episode_station, file_path)
                     self.stop_player()
                     self._close_now_playing()
                     return PlayerOutcome(PlayerState.SUCCESS)
-                if self.handle_runtime_command_outcome(response):
-                    continue
-                if self.is_non_interrupting(response):
-                    self._l.debug(f"Ignoring non-interrupting command during playback: {response.payload}")
-                    continue
-                self._close_now_playing()
-                return response
+                if not (self.handle_runtime_command_outcome(response) or self.is_non_interrupting(response)):
+                    if started:
+                        self._save_episode_progress(episode_station, file_path)
+                    self._close_now_playing()
+                    return response
+            if episode_station:
+                if not started and self.mpv.time_pos is not None:
+                    started = True
+                    duration = self.mpv.duration
+                    if start_seconds > 0 and (duration is None or start_seconds < duration):
+                        self._seek_with_verify(file_path, start_seconds, seek_timeout)
+                if self.mpv.eof_reached:
+                    self._record_episode(episode_station, file_path, finished=True)
+                    self._close_now_playing()
+                    return None
+                if (started and self.mpv.idle_active) or (not started and time.monotonic() > start_deadline):
+                    self._l.warning("Episode playback did not reach EOF: %s", file_path)
+                    self.stop_player()
+                    self._close_now_playing()
+                    return PlayerOutcome(PlayerState.SUCCESS)
+                now = time.monotonic()
+                if started and now >= next_checkpoint:
+                    saved_position = self._save_episode_progress(episode_station, file_path, saved_position)
+                    next_checkpoint = now + 10
+
+    def _save_episode_progress(self, station, path, previous_position=None):
+        position = self.mpv.time_pos
+        if position is not None and isfinite(position) and position >= 0 and position != previous_position:
+            self._record_episode(station, path, finished=False, position_seconds=position)
+            return position
+        return previous_position
 
     def play_break_in(self, file_path):
         self._l.info(f"Break-in with file {file_path}")
@@ -1162,33 +1255,7 @@ class StationPlayer:
         except Exception:
             self._l.error(f"Failed to stop player - might not be running")
 
-    def show_web(self, web_config, blocking=True):
-        # imported here because PySide6 is slow to load and only web channels need it
-        try:
-            from fs42.webrender.web_render import web_render_runner
-        except ImportError as e:
-            self._l.error(f"Web rendering not available - PySide6 QtWebEngine not installed: {e}")
-            msg = "Web rendering requires PySide6 to be installed and configured. Please check documentation."
-            return PlayerOutcome(PlayerState.EXIT_COMMAND, msg)
-
-        ctx = multiprocessing.get_context("spawn")
-
-        # create the pipe to communicate with the web channel
-        self.web_queue = ctx.Queue()
-        self.web_process = ctx.Process(
-            target=web_render_runner,
-            args=(
-                web_config,
-                self.web_queue,
-            ),
-        )
-        self.web_process.start()
-
-        # Stop any currently playing content
-        self.mpv.stop()
-        self.current_playing_file_path = None
-
-        # update status
+    def _show_web_status(self):
         self.update_status(
             "playing",
             self.station_config["network_name"],
@@ -1197,6 +1264,86 @@ class StationPlayer:
             timestamp=StationManager().server_conf["date_time_format"],
             content_type="web",
         )
+
+    @staticmethod
+    def _is_myflix(web_config):
+        return (
+            web_config.get("network_type") == "web"
+            and urlsplit(web_config.get("web_url") or "").path == "/static/media_browser/myflix.html"
+        )
+
+    @staticmethod
+    def _myflix_view_key(web_config):
+        return (web_config["channel_number"], web_config["web_url"], *(
+            web_config.get(option) for option in ("width", "height", "x", "y")
+        ))
+
+    def _start_web_renderer(self, web_config):
+        # Import Qt only when a web renderer is required.
+        from fs42.webrender.web_render import web_render_runner
+
+        ctx = multiprocessing.get_context("spawn")
+        queue = ctx.Queue()
+        process = ctx.Process(target=web_render_runner, args=(web_config, queue))
+        process.start()
+        return process, queue
+
+    def _close_web_renderer(self, process, queue):
+        if process is None:
+            return
+        try:
+            if process.is_alive() and queue is not None:
+                queue.put("hide_window")
+            process.join(timeout=2)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=1)
+        except (OSError, ValueError, AssertionError):
+            self._l.exception("Could not close web renderer")
+        finally:
+            if queue is not None:
+                queue.close()
+
+    def _myflix_playback_request(self, outcome, web_config):
+        if outcome.status != PlayerState.PLAY_FILE:
+            return False
+        channel = web_config["channel_number"]
+        return (
+            self._is_myflix(web_config)
+            and outcome.payload.get("channel_number") == channel
+            and (
+                not self._parental_controls_required(web_config["network_name"])
+                or self.parental_unlocked_network == web_config["network_name"]
+            )
+        )
+
+    def show_web(self, web_config, blocking=True):
+        keep_myflix = blocking and self._is_myflix(web_config) and not web_config.get("duration")
+        view_key = self._myflix_view_key(web_config) if keep_myflix else None
+        cached_view = self._parked_myflix if keep_myflix else None
+        if cached_view is not None:
+            self._parked_myflix = None
+            cached_key, process, queue = cached_view
+            if cached_key == view_key and process.is_alive():
+                self.web_process, self.web_queue = process, queue
+                queue.put("resume_myflix_home")
+            else:
+                self._close_web_renderer(process, queue)
+                cached_view = None
+        if cached_view is None:
+            try:
+                if keep_myflix:
+                    web_config = {**web_config, "refresh_interval": 0}
+                self.web_process, self.web_queue = self._start_web_renderer(web_config)
+            except (ImportError, OSError) as error:
+                self._l.error("Web rendering could not start: %s", error)
+                return PlayerOutcome(PlayerState.EXIT_COMMAND, str(error))
+
+        # Stop any currently playing content
+        self.mpv.stop()
+        self.current_playing_file_path = None
+
+        self._show_web_status()
 
         if not blocking:
             return PlayerOutcome(PlayerState.SUCCESS)
@@ -1211,6 +1358,11 @@ class StationPlayer:
         keep_going = True
         while keep_going:
             time.sleep(0.05)
+
+            if keep_myflix and not self.web_process.is_alive():
+                self._close_web_renderer(self.web_process, self.web_queue)
+                self.web_process = self.web_queue = None
+                return PlayerOutcome(PlayerState.FAILED)
 
             # Check if duration has expired
             if stop_time and datetime.datetime.now() >= stop_time:
@@ -1234,6 +1386,15 @@ class StationPlayer:
             response = self.input_check_fn()
             if response:
                 # Check if this is a web_key command - forward to web process
+                if keep_myflix and response.status == PlayerState.SUCCESS and isinstance(response.payload, str):
+                    browser_key = {
+                        "mpv_command:ppv_stop": "MediaStop",
+                        "mpv_command:ppv_play": "MediaPlay",
+                        "mpv_command:ppv_pause": "MediaPause",
+                    }.get(response.payload)
+                    if browser_key:
+                        self.web_queue.put(f"key:{browser_key}")
+                        continue
                 if self.handle_runtime_command_outcome(response):
                     continue
                 if response.payload and isinstance(response.payload, str) and response.payload.startswith("web_key:"):
@@ -1244,9 +1405,23 @@ class StationPlayer:
                 elif self.is_non_interrupting(response):
                     self._l.debug(f"Ignoring non-interrupting command on web channel: {response.payload}")
                 else:
-                    self._l.info("Sending the web channel shutdown command")
-                    self.web_queue.put("hide_window")
-                    self.web_process.join()
+                    if self._myflix_playback_request(response, web_config):
+                        self.web_queue.put("suspend_window")
+                        while self._myflix_playback_request(response, web_config):
+                            request = response.payload
+                            if request["command"] == "play_episodes":
+                                response = self.play_episodes(request["episode_paths"], resume=request.get("resume", False))
+                            else:
+                                response = self.play_and_wait(request["file_path"])
+                        if response.status == PlayerState.SUCCESS and self.web_process.is_alive():
+                            self.web_queue.put("resume_window")
+                            self._show_web_status()
+                            continue
+                    if keep_myflix and response.status != PlayerState.EXIT_COMMAND and self.web_process.is_alive():
+                        self.web_queue.put("suspend_window")
+                        self._parked_myflix = (view_key, self.web_process, self.web_queue)
+                    else:
+                        self._close_web_renderer(self.web_process, self.web_queue)
                     self.web_process = None
                     self.web_queue = None
                     return response
@@ -1305,6 +1480,12 @@ class StationPlayer:
                 content_type = getattr(entry, 'content_type', 'feature')  # Get content_type from entry, default to 'feature'
                 media_type = getattr(entry, 'media_type', 'video')  # Get media_type from entry, default to 'video'
                 worked = self.play_file(entry.path, file_duration=entry.duration, offset_seconds=total_skip, is_stream=is_stream, title=title, content_type=content_type, media_type=media_type)
+                if worked and not is_stream and content_type == "feature" and play_point.station:
+                    try:
+                        from fs42.liquid_io import LiquidIO
+                        LiquidIO().record_play(play_point.station, play_point.block_start, entry.path)
+                    except sqlite3.Error:
+                        self._l.warning("Could not record rotation playback", exc_info=True)
                 if self._pending_response:
                     response = self._pending_response
                     self._pending_response = None

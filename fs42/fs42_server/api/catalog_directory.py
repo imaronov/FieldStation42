@@ -67,6 +67,11 @@ class CatalogLink(BaseModel):
     target: str
 
 
+class RepairCatalogLinkRequest(CatalogLink):
+    mount: str
+    source_path: str
+
+
 class ImportCatalogLinksRequest(BaseModel):
     version: int = 1
     links: list[CatalogLink]
@@ -268,6 +273,46 @@ def list_source_files(mount: str, path: str = ""):
     except OSError as exc:
         raise HTTPException(status_code=409, detail="Could not finish scanning this folder.") from exc
     return {"paths": paths}
+
+
+@router.get("/source/search")
+def search_source(mount: str, query: str, path: str = ""):
+    """Find selectable files and folders below the current mounted-drive folder."""
+    mount_root, directory, relative_path = _source_path(mount, path)
+    if not os.path.isdir(directory):
+        raise HTTPException(status_code=404, detail="Source directory not found.")
+    query = query.strip().casefold()
+    if not query:
+        return {"entries": [], "truncated": False}
+
+    def raise_walk_error(error):
+        raise error
+
+    entries = []
+    try:
+        for current, directories, files in os.walk(directory, onerror=raise_walk_error, followlinks=False):
+            directories[:] = sorted((name for name in directories if not name.startswith(".")), key=str.casefold)
+            for name in directories + sorted(files, key=str.casefold):
+                if name.startswith(".") or query not in name.casefold():
+                    continue
+                candidate = os.path.join(current, name)
+                if not _inside(candidate, mount_root):
+                    continue
+                if os.path.isdir(candidate):
+                    kind = "directory"
+                elif os.path.splitext(name)[1].lower() in MEDIA_EXTENSIONS and os.path.isfile(candidate):
+                    kind = "media"
+                else:
+                    continue
+                if len(entries) == 200:
+                    return {"entries": entries, "truncated": True}
+                result_path = os.path.join(relative_path, os.path.relpath(candidate, directory))
+                entries.append({"type": kind, "path": result_path.replace(os.sep, "/")})
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Permission denied while searching this folder.") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail="Could not finish searching this folder.") from exc
+    return {"entries": entries, "truncated": False}
 
 
 @router.post("/tmdb/check")
@@ -645,7 +690,24 @@ def preview_tmdb_name(request: CheckTMDBRequest):
         helper = get_tmdb_helper()
         if not helper.is_configured():
             raise HTTPException(status_code=400, detail="TMDB is not configured. Add tmdb_api_key to confs/main_config.json.")
-        match = helper.search_media(stem, media_type="movie" if extension else None)
+        if extension:
+            matches = helper.search_media_matches(stem, media_type="movie", rename_review=True)
+            names = {}
+            for match in matches:
+                year = (match.get("release_date") or "")[:4]
+                title = _safe_media_title(match["title"])
+                filename = f"{title} ({year}){extension}" if re.fullmatch(r"\d{4}", year) else f"{title}{extension}"
+                if filename not in names:
+                    names[filename] = {
+                        "name": filename, "token": _normalization_token(source, filename),
+                        "differences": match["rename_differences"],
+                        "tmdb_id": match.get("tmdb_id"),
+                        "poster_url": match.get("poster_url"),
+                    }
+            if not names:
+                raise HTTPException(status_code=404, detail="No plausible TMDB movie match found for this filename.")
+            return {"options": list(names.values()), "requires_choice": True}
+        match = helper.search_media(stem)
         if not match or not match.get("title"):
             raise HTTPException(status_code=404, detail="No matching title found on TMDB.")
         title = _safe_media_title(match["title"])
@@ -790,6 +852,56 @@ def _rename_with_catalog_links(source, destination):
         return len(updates)
 
 
+def _is_broken_link(path):
+    try:
+        os.stat(path)
+    except OSError as exc:
+        return exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}
+    return False
+
+
+@router.get("/broken-links")
+def list_broken_catalog_links():
+    root = _catalog_directory("")
+    links = []
+
+    def scan_error(error):
+        raise HTTPException(status_code=403 if isinstance(error, PermissionError) else 500,
+                            detail="Could not scan the entire catalog for broken links.") from error
+
+    for current, directories, files in os.walk(root, followlinks=False, onerror=scan_error):
+        for name in directories + files:
+            path = os.path.join(current, name)
+            if not os.path.islink(path) or not _is_broken_link(path):
+                continue
+            try:
+                target = os.readlink(path)
+            except OSError:
+                continue
+            links.append({"path": os.path.relpath(path, root).replace(os.sep, "/"), "target": target})
+    return {"links": sorted(links, key=lambda link: link["path"].casefold())}
+
+
+@router.post("/broken-links/repair")
+def repair_catalog_link(request: RepairCatalogLinkRequest):
+    source = _catalog_link_source(request.mount, request.source_path)
+    with NORMALIZATION_LOCK:
+        path = _catalog_entry(request.path)
+        try:
+            if not os.path.islink(path) or os.readlink(path) != request.target or not _is_broken_link(path):
+                raise HTTPException(status_code=409, detail="This link changed or is no longer broken. Refresh the list.")
+            with TemporaryDirectory(dir=os.path.dirname(path)) as temporary:
+                replacement = os.path.join(temporary, "link")
+                os.symlink(source, replacement)
+                if _is_broken_link(replacement):
+                    raise HTTPException(status_code=409, detail="The new target is no longer available.")
+                os.replace(replacement, path)
+        except OSError as exc:
+            raise HTTPException(status_code=403 if exc.errno in {errno.EACCES, errno.EPERM} else 409,
+                                detail=f"Could not repair the link: {exc.strerror or exc}.") from exc
+    return {"path": request.path, "target": source}
+
+
 @router.get("/catalog")
 async def browse_catalog(path: str = ""):
     directory = _catalog_directory(path)
@@ -805,6 +917,7 @@ async def browse_catalog(path: str = ""):
                             "type": "link",
                             "target": os.readlink(entry.path),
                             "is_directory": os.path.isdir(entry.path),
+                            "broken": _is_broken_link(entry.path),
                         })
                     elif entry.is_dir(follow_symlinks=False):
                         entries.append({"name": entry.name, "type": "directory"})
@@ -999,9 +1112,8 @@ async def create_catalog_directory(request: CreateDirectoryRequest):
     return {"success": True, "name": name}
 
 
-@router.post("/link")
-async def create_catalog_link(request: CreateLinkRequest):
-    mount_root, source, relative_source = _source_path(request.mount, request.source_path)
+def _catalog_link_source(mount, source_path):
+    mount_root, source, relative_source = _source_path(mount, source_path)
     if not relative_source:
         raise HTTPException(status_code=400, detail="The mounted drive root cannot be linked into catalog/.")
     if not _inside(source, mount_root):
@@ -1014,6 +1126,12 @@ async def create_catalog_link(request: CreateLinkRequest):
         raise HTTPException(status_code=400, detail="This file type is not supported as catalog media.")
     else:
         raise HTTPException(status_code=400, detail="Select a mounted-drive directory or supported media file.")
+    return source
+
+
+@router.post("/link")
+async def create_catalog_link(request: CreateLinkRequest):
+    source = _catalog_link_source(request.mount, request.source_path)
     destination_directory = _catalog_directory(request.catalog_path)
     link_name = _safe_name(request.link_name or os.path.basename(source))
     destination = os.path.join(destination_directory, link_name)

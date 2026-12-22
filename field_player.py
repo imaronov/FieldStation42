@@ -111,9 +111,8 @@ def input_check():
                         logging.getLogger("FieldPlayer").warning("Error importing ticker - is PySide6 installed?")
                     else:
                         run_ticker(message, header, style, iterations)
-                case "play_file":
-                    file_path = q_message.get("file_path", None)
-                    return PlayerOutcome(PlayerState.PLAY_FILE, (file_path, q_message.get("channel_number")))
+                case "play_file" | "play_episodes":
+                    return PlayerOutcome(PlayerState.PLAY_FILE, q_message)
                 case "break_in":
                     return PlayerOutcome(PlayerState.BREAK_IN, q_message.get("file_path"))
                 case "web_key":
@@ -371,7 +370,8 @@ def main_loop(transition_fn, shutdown_queue=None, api_proc=None):
                 skip_play = True
 
         elif player_state.status == PlayerState.PLAY_FILE:
-            file_path, requested_channel = player_state.payload
+            playback = player_state.payload
+            requested_channel = playback.get("channel_number")
             if requested_channel is not None and requested_channel != channel_conf["channel_number"]:
                 stations = manager.stations
                 target = next(((index, station) for index, station in enumerate(stations)
@@ -393,7 +393,15 @@ def main_loop(transition_fn, shutdown_queue=None, api_proc=None):
                 save_channel_index(channel_index)
                 stuck_timer = 0
             skip_play = True
-            player_state = player.play_and_wait(file_path)
+            if playback["command"] == "play_episodes":
+                network = channel_conf["network_name"]
+                if (player._parental_controls_required(network)
+                        and player.parental_unlocked_network != network):
+                    player_state = PlayerOutcome(PlayerState.PARENTAL_CONTROLS)
+                else:
+                    player_state = player.play_episodes(playback["episode_paths"], resume=playback.get("resume", False))
+            else:
+                player_state = player.play_and_wait(playback["file_path"])
 
         elif player_state.status == PlayerState.BREAK_IN:
             skip_play = True

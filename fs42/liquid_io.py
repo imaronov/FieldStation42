@@ -62,6 +62,23 @@ class LiquidIO:
             cursor.execute("""CREATE INDEX IF NOT EXISTS idx_liquid_blocks_time
                             ON liquid_blocks(start_time, end_time)""")
 
+            cursor.execute("""CREATE TABLE IF NOT EXISTS rotation_blocks (
+                station TEXT NOT NULL, start_time TEXT NOT NULL, path TEXT NOT NULL,
+                played_at TEXT, PRIMARY KEY (station, start_time, path)
+            )""")
+            cursor.execute("CREATE TABLE IF NOT EXISTS rotation_tracking (started_at TEXT NOT NULL)")
+            if not cursor.execute("SELECT 1 FROM rotation_tracking").fetchone():
+                cursor.execute("BEGIN IMMEDIATE")
+                if not cursor.execute("SELECT 1 FROM rotation_tracking").fetchone():
+                    cursor.execute("""
+                        INSERT OR IGNORE INTO rotation_blocks (station, start_time, path)
+                        SELECT b.station, b.start_time, json_extract(p.value, '$.path')
+                        FROM liquid_blocks b, json_each(b.plan_json) p
+                        WHERE COALESCE(json_extract(p.value, '$.content_type'), 'feature') = 'feature'
+                          AND NOT COALESCE(json_extract(p.value, '$.is_stream'), 0)
+                          AND json_extract(p.value, '$.path') IS NOT NULL
+                    """)
+                    cursor.execute("INSERT INTO rotation_tracking VALUES (?)", (datetime.now(),))
             cursor.close()
             connection.commit()
 
@@ -194,6 +211,36 @@ class LiquidIO:
 
             return by_station
 
+    def rotation(self, station_name):
+        with self._get_connection() as connection:
+            started = connection.execute("SELECT started_at FROM rotation_tracking").fetchone()[0]
+            rows = connection.execute("""
+                SELECT path, COUNT(*), COUNT(played_at), SUM(start_time > ?), MAX(played_at)
+                FROM rotation_blocks WHERE station = ? GROUP BY path
+            """, (datetime.now(), station_name))
+            return started, [
+                dict(path=path, scheduled=scheduled, played=played, upcoming=upcoming, last_played=last)
+                for path, scheduled, played, upcoming, last in rows
+            ]
+
+    def upcoming_file_blocks(self, station_name, path):
+        with self._get_connection() as connection:
+            rows = connection.execute("""
+                SELECT DISTINCT b.start_time, b.end_time
+                FROM rotation_blocks r
+                JOIN liquid_blocks b ON b.station = r.station AND b.start_time = r.start_time
+                WHERE r.station = ? AND r.path = ? AND r.start_time > ?
+                ORDER BY b.start_time
+            """, (station_name, path, datetime.now()))
+            return [dict(start_time=start, end_time=end) for start, end in rows]
+
+    def record_play(self, station_name, start_time, path):
+        with self._get_connection() as connection:
+            connection.execute("""
+                UPDATE rotation_blocks SET played_at = ?
+                WHERE station = ? AND start_time = ? AND path = ? AND played_at IS NULL
+            """, (datetime.now(), station_name, start_time, path))
+
     def put_liquid_blocks(self, station_name: str, liquid_blocks: list[LiquidBlock]):
         """
         Store liquid blocks in the database.
@@ -201,7 +248,25 @@ class LiquidIO:
         with self._get_connection() as connection:
             cursor = connection.cursor()
 
+            cursor.execute("BEGIN IMMEDIATE")
             for block in liquid_blocks:
+
+                paths = {entry.path for entry in block.plan
+                         if entry.content_type == "feature" and not entry.is_stream and entry.path}
+                key = (station_name, block.start_time)
+                previous = cursor.execute(
+                    "SELECT path FROM rotation_blocks WHERE station = ? AND start_time = ? AND played_at IS NULL",
+                    key,
+                ).fetchall()
+                cursor.executemany(
+                    "DELETE FROM rotation_blocks WHERE station = ? AND start_time = ? AND path = ?",
+                    [(*key, path) for (path,) in previous if path not in paths],
+                )
+                cursor.executemany(
+                    "INSERT OR IGNORE INTO rotation_blocks (station, start_time, path) VALUES (?, ?, ?)",
+                    [(*key, path) for path in paths],
+                )
+                cursor.execute("DELETE FROM liquid_blocks WHERE station = ? AND start_time = ?", key)
 
                 if block.content and not isinstance(block.content, list):
                     content_json = json.dumps(block.content.dbid)
@@ -209,7 +274,7 @@ class LiquidIO:
                 elif block.content:
                     content_json = json.dumps([c.dbid for c in block.content])
                 else:
-                    content_json = None
+                    content_json = json.dumps(None)
 
 
                 # plan_json = json.dumps(block.plan.toJSON()) if block.plan else None
@@ -241,6 +306,7 @@ class LiquidIO:
     def delete_liquid_blocks(self, station_name: str):
         with self._get_connection() as connection:
             cursor = connection.cursor()
+            cursor.execute("DELETE FROM rotation_blocks WHERE station = ?", (station_name,))
             cursor.execute("DELETE FROM liquid_blocks WHERE station = ?", (station_name,))
             cursor.close()
             connection.commit()

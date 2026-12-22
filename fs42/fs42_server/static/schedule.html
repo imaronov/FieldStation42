@@ -8,9 +8,10 @@
     <link rel="stylesheet" href="https://unpkg.com/purecss@3.0.0/build/pure-min.css">
     <link rel="stylesheet" href="https://unpkg.com/purecss@3.0.0/build/grids-responsive-min.css">
     <link rel="stylesheet" id="theme-css" href="/static/themes/default.css">
+    <link rel="stylesheet" href="/static/schedule.css">
 </head>
 
-<body>
+<body class="schedule-manager">
     <script src="/static/fs42_client.js"></script>
     <script src="/static/common.js"></script>
     <script>
@@ -28,67 +29,103 @@
             const logDisplay = window.fs42Common.createLogDisplay();
 
             const content = `
-                <div id="search-section" class="pure-u-1" style="margin-bottom: 1.5em; padding-bottom: 1.5em; border-bottom: 2px solid #e0e0e0;">
-                    <h3 style="margin-top: 0; color: #ff00cc;">Search</h3>
-                    <div class="pure-form" style="display: flex; align-items: center; gap: 0.5em;">
-                        <input type="text" id="search-input" placeholder="Search All Schedules..." class="pure-input" style="flex: 1; max-width: 300px;">
-                        <button id="search-btn" class="pure-button pure-button-primary">Search</button>
-                        <button id="clear-search-btn" class="pure-button">Clear</button>
-                    </div>
-                    <div id="search-results" style="margin-top: 1em; display: none;">
-                        <h3>Search Results</h3>
-                        <div id="search-results-content"></div>
-                    </div>
-                </div>
-                <div style="margin-bottom: 1em;">
-                    <h3 style="margin-top: 0; margin-bottom: 0.5em; color: #ff00cc;">Schedule Operations</h3>
-                    <div class="station-select-container">
-                        <label for="station-select">Select Station:</label>
-                        <select id="station-select" class="pure-input-1"></select>
-                        <label for="time-amount-select" style="margin-left: 1em;">Time to Add:</label>
-                        <select id="time-amount-select" class="pure-input-1" style="max-width: 150px;">
+                <div class="schedule-page">
+                    <section class="schedule-panel schedule-toolbar pure-form" aria-label="Schedule operations">
+                        <label class="schedule-field" for="station-select">Station
+                            <select id="station-select"></select>
+                        </label>
+                        <label class="schedule-field" for="time-amount-select">Time to add
+                            <select id="time-amount-select">
                             <option value="month">Month</option>
                             <option value="week">Week</option>
                             <option value="day">Day</option>
-                        </select>
-                        <button id="build-schedule-btn" class="pure-button primary" style="margin-left: 1em;">Add Time</button>
-                        <button id="reset-schedules-btn" class="pure-button danger" style="margin-left: 1em;">Reset Schedule</button>
-                    </div>
-                </div>
+                            </select>
+                        </label>
+                        <button id="build-schedule-btn" class="pure-button pure-button-primary">Add Time</button>
+                        <button id="reset-schedules-btn" class="pure-button danger">Reset Schedule</button>
+                    </section>
                 <div id="station-summary" class="pure-u-1">
                     <h2 id="station-summary-header" style="display:none;">Station Summary</h2>
                     <div id="station-summary-table"></div>
                 </div>
                 ${logDisplay.replace('log-frame', 'add-time-log-frame').replace('log-header-text', 'add-time-log-header').replace('log-dismiss', 'add-time-log-dismiss').replace('log-content', 'add-time-log')}
-                <div id="schedule-controls" class="pure-u-1" style="display:none;">
-                    <h2 id="schedule-query-header" style="display:none;">Schedule Query</h2>
-                    <label for="start-date" id="start-date-label" style="display:none;">Start:</label>
-                    <input type="datetime-local" id="start-date" style="margin-right:1em; display:none;">
-                    <label for="end-date" id="end-date-label" style="display:none;">End:</label>
-                    <input type="datetime-local" id="end-date" style="margin-right:1em; display:none;">
+                <div id="schedule-controls" class="schedule-panel pure-form" style="display:none;">
+                    <h2 id="schedule-query-header" style="display:none;">Date range</h2>
+                    <div class="schedule-toolbar">
+                    <div class="schedule-field">
+                        <label for="start-date" id="start-date-label" style="display:none;">Start</label>
+                        <input type="datetime-local" id="start-date" style="display:none;">
+                    </div>
+                    <div class="schedule-field">
+                        <label for="end-date" id="end-date-label" style="display:none;">End</label>
+                        <input type="datetime-local" id="end-date" style="display:none;">
+                    </div>
                     <button id="get-schedule" class="pure-button pure-button-primary" style="display:none;">Get Schedule</button>
+                    </div>
                 </div>
-                <div id="schedule-table-frame" class="pure-u-1">
-                    <h2 id="schedule-blocks-header" style="display:none;">Schedule Blocks</h2>
-                    <div id="schedule-table"></div>
-                </div>
-                <section id="schedule-analytics" class="pure-u-1">
-                    <hr style="border: 0; border-top: 1px solid currentColor; opacity: .3; margin: 1.5em 0 1em;">
-                    <h2>Analytics</h2>
-                    <form id="analytics-form" class="pure-form" style="display:flex; flex-wrap:wrap; align-items:center; gap:.75em;">
-                        <label>Station <select id="analytics-station" required></select></label>
-                        <button class="pure-button pure-button-primary" type="submit">Show counts</button>
+                <details id="schedule-blocks-view" class="schedule-panel" hidden>
+                    <summary>Schedule Blocks</summary>
+                    <div id="schedule-table" class="schedule-scroll" tabindex="0" role="region" aria-label="Schedule blocks table"></div>
+                </details>
+                <details id="rotation-view" class="schedule-panel" hidden>
+                    <summary>Rotation</summary>
+                    <p id="rotation-status" role="status"></p>
+                    <div class="pure-form schedule-field schedule-filter">
+                        <label for="rotation-search">Filter by filename</label>
+                        <input type="search" id="rotation-search" aria-controls="rotation-files">
+                    </div>
+                    <div class="schedule-scroll" tabindex="0" role="region" aria-label="Rotation table">
+                    <table class="pure-table pure-table-horizontal">
+                        <thead>
+                            <tr>
+                                <th scope="col"><button type="button" class="pure-button" data-rotation-sort="path">File <span aria-hidden="true"></span></button></th>
+                                <th scope="col" aria-sort="ascending"><button type="button" class="pure-button" data-rotation-sort="scheduled">Scheduled <span aria-hidden="true">▲</span></button></th>
+                                <th scope="col"><button type="button" class="pure-button" data-rotation-sort="played">Played <span aria-hidden="true"></span></button></th>
+                                <th scope="col"><button type="button" class="pure-button" data-rotation-sort="upcoming">Upcoming <span aria-hidden="true"></span></button></th>
+                                <th scope="col"><button type="button" class="pure-button" data-rotation-sort="last_played">Last played <span aria-hidden="true"></span></button></th>
+                            </tr>
+                        </thead>
+                        <tbody id="rotation-files"></tbody>
+                    </table>
+                    </div>
+                </details>
+                <dialog id="rotation-upcoming-dialog" aria-labelledby="rotation-upcoming-title">
+                    <form method="dialog" class="schedule-dialog-header">
+                        <h2 id="rotation-upcoming-title">Upcoming airings</h2>
+                        <button type="submit" class="pure-button" autofocus>Close</button>
                     </form>
+                    <div class="schedule-dialog-details">
+                        <p id="rotation-upcoming-file"></p>
+                        <p id="rotation-upcoming-status" role="status"></p>
+                    </div>
+                    <div id="rotation-upcoming-list" class="schedule-airing-calendar" hidden></div>
+                </dialog>
+                <details id="schedule-analytics" class="schedule-panel" hidden>
+                    <summary>Analytics</summary>
                     <p id="analytics-status" role="status"></p>
                     <div id="analytics-results"></div>
+                </details>
+                <section id="search-section" class="schedule-panel">
+                    <h2>Search schedules</h2>
+                    <div class="pure-form schedule-toolbar">
+                        <label class="schedule-field" for="search-input">Search all stations
+                            <input type="search" id="search-input">
+                        </label>
+                        <button id="search-btn" class="pure-button pure-button-primary">Search</button>
+                        <button id="clear-search-btn" class="pure-button">Clear</button>
+                    </div>
+                    <div id="search-results" class="schedule-scroll" style="display:none;">
+                        <h3>Search results</h3>
+                        <div id="search-results-content"></div>
+                    </div>
                 </section>
+                </div>
             `;
 
             document.body.innerHTML = await window.fs42Common.createPageLayout('Schedule Manager', content);
 
             // Initialize functionality after DOM is created
-            setupAnalytics();
-            initializeSchedulePage();
+            initializeSchedulePage(setupAnalytics());
             
             // Set up search functionality
             setupSearchHandlers();
@@ -185,14 +222,14 @@
         }
 
         function setupAnalytics() {
-            const form = document.getElementById('analytics-form');
-            const station = document.getElementById('analytics-station');
+            const analytics = document.getElementById('schedule-analytics');
+            const station = document.getElementById('station-select');
             const status = document.getElementById('analytics-status');
             const results = document.getElementById('analytics-results');
             let requestId = 0;
 
-            form.addEventListener('submit', async event => {
-                event.preventDefault();
+            async function loadAnalytics() {
+                if (analytics.hidden || !analytics.open) return;
                 const current = ++requestId;
                 results.replaceChildren();
                 status.textContent = 'Loading schedule…';
@@ -218,16 +255,304 @@
                 } catch (error) {
                     if (current === requestId) status.textContent = 'Could not load analytics. ' + error.message;
                 }
-            });
+            }
 
-            form.addEventListener('change', () => {
+            function updateAnalyticsStation() {
                 requestId++;
                 results.replaceChildren();
-                status.textContent = 'Select Show counts to view the full schedule.';
-            });
+                analytics.hidden = !station.value || station.value === 'all';
+                status.textContent = '';
+                loadAnalytics();
+            }
+
+            station.addEventListener('change', updateAnalyticsStation);
+            analytics.addEventListener('toggle', loadAnalytics);
+            updateAnalyticsStation();
+            return loadAnalytics;
         }
 
-        function initializeSchedulePage() {
+        function initializeSchedulePage(refreshAnalytics) {
+            const scheduleBlocksView = document.getElementById('schedule-blocks-view');
+            const rotationView = document.getElementById('rotation-view');
+            const rotationHeaders = rotationView.querySelectorAll('[data-rotation-sort]');
+            const rotationSearch = document.getElementById('rotation-search');
+            const rotationStatus = document.getElementById('rotation-status');
+            const rotationUpcomingDialog = document.getElementById('rotation-upcoming-dialog');
+            let rotationSortKey = 'scheduled';
+            let rotationSortOrder = 1;
+            let rotationFiles = [];
+            let rotationRequest = 0;
+            let rotationUpcomingRequest = 0;
+
+            function rotationFilename(path) {
+                return path.split(/[\\/]/).pop();
+            }
+
+            async function fetchRotationAirings(station, path) {
+                const network = encodeURIComponent(station);
+                const query = new URLSearchParams({ path });
+                try {
+                    const data = await window.fs42Api.get(`catalogs/${network}/rotation/upcoming?${query}`);
+                    return data.blocks;
+                } catch (error) {
+                    if (!error.message.endsWith(': 404')) throw error;
+                }
+
+                // Static files can update before the running API is restarted.
+                const data = await window.fs42Api.get(`schedules/${network}`);
+                const now = Date.now();
+                return data.schedule_blocks.filter(block =>
+                    Date.parse(block.start_time.replace(' ', 'T')) > now
+                    && block.plan?.some(entry =>
+                        entry.path === path && !entry.is_stream && (entry.content_type ?? 'feature') === 'feature'
+                    )
+                ).sort((a, b) => a.start_time.localeCompare(b.start_time));
+            }
+
+            function renderAirings(container, blocks) {
+                const dayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
+                const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+                const days = new Map();
+                for (const block of blocks) {
+                    const start = new Date(block.start_time.replace(' ', 'T'));
+                    const end = new Date(block.end_time?.replace(' ', 'T'));
+                    const day = dayFormat.format(start);
+                    if (!days.has(day)) {
+                        const section = document.createElement('section');
+                        const heading = document.createElement('h3');
+                        heading.textContent = day;
+                        const slots = document.createElement('ul');
+                        section.append(heading, slots);
+                        container.append(section);
+                        days.set(day, slots);
+                    }
+                    const airing = document.createElement('li');
+                    const startTime = document.createElement('time');
+                    startTime.dateTime = block.start_time.replace(' ', 'T');
+                    startTime.textContent = timeFormat.format(start);
+                    airing.append(startTime);
+                    if (Number.isFinite(end.getTime())) {
+                        const endTime = document.createElement('time');
+                        endTime.dateTime = block.end_time.replace(' ', 'T');
+                        endTime.textContent = dayFormat.format(end) === day
+                            ? timeFormat.format(end)
+                            : dayFormat.format(end) + ', ' + timeFormat.format(end);
+                        airing.append(' – ', endTime);
+                    }
+                    days.get(day).append(airing);
+                }
+            }
+
+            function renderAiringCalendar(container, blocks) {
+                const byDate = new Map();
+                for (const block of blocks) {
+                    const key = block.start_time.slice(0, 10);
+                    if (!byDate.has(key)) byDate.set(key, []);
+                    byDate.get(key).push(block);
+                }
+                const dates = [...byDate.keys()].sort();
+                let selected = dates[0];
+                let month = selected.slice(0, 7);
+                const monthFormat = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
+                const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
+                const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' });
+
+                const toolbar = document.createElement('div');
+                toolbar.className = 'schedule-calendar-toolbar';
+                const heading = document.createElement('h3');
+                heading.setAttribute('aria-live', 'polite');
+                const previous = document.createElement('button');
+                const next = document.createElement('button');
+                for (const [button, label, symbol, delta] of [
+                    [previous, 'Previous month', '‹', -1], [next, 'Next month', '›', 1]
+                ]) {
+                    button.type = 'button';
+                    button.className = 'pure-button';
+                    button.setAttribute('aria-label', label);
+                    button.textContent = symbol;
+                    button.addEventListener('click', () => {
+                        const date = new Date(month + '-01T12:00:00');
+                        date.setMonth(date.getMonth() + delta);
+                        month = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0');
+                        selected = dates.find(key => key.startsWith(month));
+                        updateCalendar();
+                    });
+                }
+                toolbar.append(previous, heading, next);
+                const grid = document.createElement('div');
+                grid.className = 'schedule-calendar-grid';
+                const slots = document.createElement('div');
+                slots.className = 'schedule-airing-days';
+                slots.setAttribute('aria-live', 'polite');
+                container.append(toolbar, grid, slots);
+
+                function updateCalendar() {
+                    const first = new Date(month + '-01T12:00:00');
+                    heading.textContent = monthFormat.format(first);
+                    previous.disabled = month <= dates[0].slice(0, 7);
+                    next.disabled = month >= dates[dates.length - 1].slice(0, 7);
+                    grid.replaceChildren();
+                    for (let weekday = 0; weekday < 7; weekday += 1) {
+                        const label = document.createElement('span');
+                        label.className = 'schedule-calendar-weekday';
+                        label.textContent = weekdayFormat.format(new Date(2024, 0, 7 + weekday));
+                        grid.append(label);
+                    }
+                    for (let index = 0; index < first.getDay(); index += 1) {
+                        grid.append(document.createElement('span'));
+                    }
+                    const monthLength = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+                    for (let day = 1; day <= monthLength; day += 1) {
+                        const key = month + '-' + String(day).padStart(2, '0');
+                        const count = byDate.get(key)?.length || 0;
+                        const cell = document.createElement(count ? 'button' : 'span');
+                        cell.className = 'schedule-calendar-day';
+                        cell.textContent = day;
+                        if (count) {
+                            cell.type = 'button';
+                            cell.dataset.date = key;
+                            cell.setAttribute('aria-label', dayFormat.format(new Date(key + 'T12:00:00')) + ', ' + count + (count === 1 ? ' airing' : ' airings'));
+                            cell.setAttribute('aria-pressed', String(key === selected));
+                            const badge = document.createElement('small');
+                            badge.textContent = count;
+                            badge.setAttribute('aria-hidden', 'true');
+                            cell.append(badge);
+                            cell.addEventListener('click', () => {
+                                selected = key;
+                                for (const button of grid.querySelectorAll('button')) {
+                                    button.setAttribute('aria-pressed', String(button.dataset.date === key));
+                                }
+                                showSlots();
+                            });
+                        }
+                        grid.append(cell);
+                    }
+                    showSlots();
+                }
+
+                function showSlots() {
+                    slots.replaceChildren();
+                    if (selected) {
+                        renderAirings(slots, byDate.get(selected));
+                    } else {
+                        slots.textContent = 'No airings this month.';
+                    }
+                }
+
+                updateCalendar();
+            }
+
+            async function showRotationUpcoming(path) {
+                const request = ++rotationUpcomingRequest;
+                const station = selectedStation;
+                const status = document.getElementById('rotation-upcoming-status');
+                const list = document.getElementById('rotation-upcoming-list');
+                const filename = document.getElementById('rotation-upcoming-file');
+                filename.textContent = rotationFilename(path);
+                filename.title = path;
+                list.replaceChildren();
+                list.hidden = true;
+                status.textContent = 'Loading airings…';
+                if (!rotationUpcomingDialog.open) rotationUpcomingDialog.showModal();
+                try {
+                    const blocks = await fetchRotationAirings(station, path);
+                    if (request !== rotationUpcomingRequest || selectedStation !== station || !rotationUpcomingDialog.open) return;
+                    if (blocks.length) {
+                        renderAiringCalendar(list, blocks);
+                        list.hidden = false;
+                    }
+                    status.textContent = blocks.length
+                        ? `${blocks.length} upcoming ${blocks.length === 1 ? 'airing' : 'airings'}`
+                        : 'No upcoming airings.';
+                } catch (error) {
+                    if (request === rotationUpcomingRequest && rotationUpcomingDialog.open) {
+                        status.textContent = 'Could not load upcoming airings.';
+                    }
+                }
+            }
+
+            function renderRotation() {
+                const key = rotationSortKey;
+                const order = rotationSortOrder;
+                const query = rotationSearch.value.trim().toLowerCase();
+                const files = rotationFiles.filter(file =>
+                    rotationFilename(file.path).toLowerCase().includes(query)
+                ).sort((a, b) => {
+                    const byPath = rotationFilename(a.path).localeCompare(rotationFilename(b.path), undefined, { numeric: true })
+                        || a.path.localeCompare(b.path);
+                    if (key === 'path') return order * byPath;
+                    const difference = key === 'last_played'
+                        ? (a.last_played || '').localeCompare(b.last_played || '')
+                        : Number(a[key]) - Number(b[key]);
+                    return order * difference || byPath;
+                });
+                const body = document.getElementById('rotation-files');
+                body.replaceChildren();
+                if (query && rotationFiles.length && !files.length) {
+                    const cell = body.insertRow().insertCell();
+                    cell.colSpan = rotationHeaders.length;
+                    cell.textContent = 'No matching files.';
+                }
+                for (const file of files) {
+                    const row = body.insertRow();
+                    const filename = row.insertCell();
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'rotation-file-button';
+                    button.textContent = rotationFilename(file.path);
+                    filename.append(button);
+                    filename.title = file.path;
+                    row.addEventListener('click', () => showRotationUpcoming(file.path));
+                    for (const [label, value] of [
+                        ['Scheduled', file.scheduled], ['Played', file.played],
+                        ['Upcoming', file.upcoming], ['Last played', file.last_played || '—']
+                    ]) {
+                        const cell = row.insertCell();
+                        cell.dataset.label = label;
+                        cell.textContent = value;
+                    }
+                }
+            }
+
+            async function loadRotation(networkName) {
+                rotationUpcomingDialog.close();
+                const request = ++rotationRequest;
+                rotationView.hidden = false;
+                rotationStatus.textContent = 'Loading rotation…';
+                rotationFiles = [];
+                renderRotation();
+                try {
+                    const data = await window.fs42Api.get(`catalogs/${encodeURIComponent(networkName)}/rotation`);
+                    if (request !== rotationRequest || selectedStation !== networkName) return;
+                    rotationFiles = data.files;
+                    rotationStatus.textContent = 'Playback tracking began ' +
+                        new Date(data.tracking_started_at.replace(' ', 'T')).toLocaleString() +
+                        (rotationFiles.length ? '.' : '. No files to show.');
+                    renderRotation();
+                } catch (error) {
+                    if (request === rotationRequest && selectedStation === networkName) {
+                        rotationStatus.textContent = 'Could not load rotation.';
+                    }
+                }
+            }
+
+            rotationSearch.addEventListener('input', renderRotation);
+
+            for (const button of rotationHeaders) {
+                button.addEventListener('click', () => {
+                    const key = button.dataset.rotationSort;
+                    rotationSortOrder = key === rotationSortKey ? -rotationSortOrder : 1;
+                    rotationSortKey = key;
+                    for (const header of rotationHeaders) {
+                        header.parentElement.removeAttribute('aria-sort');
+                        header.querySelector('span').textContent = '';
+                    }
+                    button.parentElement.setAttribute('aria-sort', rotationSortOrder === 1 ? 'ascending' : 'descending');
+                    button.querySelector('span').textContent = rotationSortOrder === 1 ? '▲' : '▼';
+                    renderRotation();
+                });
+            }
+
             async function loadStationsAndSummary() {
                 stations = await window.fs42Common.fetchStationSummary();
                 const select = document.getElementById('station-select');
@@ -247,15 +572,6 @@
                     opt.textContent = station.network_name;
                     select.appendChild(opt);
                 });
-                const analyticsStation = document.getElementById('analytics-station');
-                const previousAnalyticsStation = analyticsStation.value;
-                analyticsStation.replaceChildren(...stationsWithSchedules.map(station =>
-                    new Option(station.network_name, station.network_name)));
-                if (stationsWithSchedules.some(station => station.network_name === previousAnalyticsStation)) {
-                    analyticsStation.value = previousAnalyticsStation;
-                } else if (previousAnalyticsStation) {
-                    analyticsStation.dispatchEvent(new Event('change', { bubbles: true }));
-                }
                 selectedStation = 'all';
                 select.value = 'all';
                 document.getElementById('station-summary-table').innerHTML = '';
@@ -267,7 +583,7 @@
                 document.getElementById('end-date-label').style.display = 'none';
                 document.getElementById('end-date').style.display = 'none';
                 document.getElementById('get-schedule').style.display = 'none';
-                document.getElementById('schedule-blocks-header').style.display = 'none';
+                scheduleBlocksView.hidden = true;
                 document.getElementById('schedule-table').innerHTML = '';
                 document.getElementById('add-time-log').textContent = '';
             }
@@ -283,7 +599,7 @@
                     document.getElementById('end-date-label').style.display = 'none';
                     document.getElementById('end-date').style.display = 'none';
                     document.getElementById('get-schedule').style.display = 'none';
-                    document.getElementById('schedule-blocks-header').style.display = 'none';
+                    scheduleBlocksView.hidden = true;
                     document.getElementById('schedule-table').innerHTML = '';
                     return;
                 }
@@ -380,20 +696,23 @@
                 } else {
                     blocks = await window.fs42Common.fetchSchedule(selectedStation);
                 }
-                if (blocks && blocks.length > 0) {
-                    document.getElementById('schedule-blocks-header').style.display = '';
-                } else {
-                    document.getElementById('schedule-blocks-header').style.display = 'none';
-                }
+                scheduleBlocksView.hidden = !blocks?.length;
                 document.getElementById('schedule-table').innerHTML = window.fs42Common.renderScheduleTable(blocks);
             }
 
             // Event listeners
             document.getElementById('station-select').addEventListener('change', async function (e) {
                 selectedStation = e.target.value || 'all';
+                if (selectedStation === 'all') {
+                    rotationUpcomingDialog.close();
+                    rotationView.hidden = true;
+                    rotationRequest += 1;
+                } else {
+                    loadRotation(selectedStation);
+                }
                 updateStationSummary(selectedStation);
                 document.getElementById('schedule-table').innerHTML = '';
-                document.getElementById('schedule-blocks-header').style.display = 'none';
+                scheduleBlocksView.hidden = true;
                 document.getElementById('add-time-log').textContent = '';
                 document.getElementById('add-time-log-header').style.display = 'none';
                 document.getElementById('add-time-log-frame').style.display = 'none';
@@ -455,7 +774,14 @@
                             document.getElementById('add-time-log').textContent = data.log || '';
                             if (data.status === 'done' || data.status === 'error') {
                                 clearInterval(addTimePollInterval);
+                                const refreshedStations = await window.fs42Common.fetchStationSummary();
+                                if (refreshedStations.length) {
+                                    stations = refreshedStations;
+                                    updateStationSummary(selectedStation);
+                                }
                                 if (selectedStation && selectedStation !== 'all') {
+                                    loadRotation(selectedStation);
+                                    refreshAnalytics();
                                     await getScheduleBlocks();
                                 }
                             }
@@ -473,8 +799,8 @@
 
                 // Confirmation dialog
                 const confirmMessage = station === 'all'
-                    ? 'Are you sure you want to reset schedules for ALL stations? This will delete all existing schedule data.'
-                    : `Are you sure you want to reset the schedule for ${station}? This will delete all existing schedule data for this station.`;
+                    ? 'Reset schedules for ALL stations? This clears their schedules and sets Scheduled, Played, and Upcoming counts to zero.'
+                    : `Reset the schedule for ${station}? This clears its schedule and sets Scheduled, Played, and Upcoming counts to zero.`;
 
                 if (!confirm(confirmMessage)) {
                     return;
@@ -499,6 +825,8 @@
                             if (data.status === 'done' || data.status === 'error') {
                                 clearInterval(addTimePollInterval);
                                 if (selectedStation && selectedStation !== 'all') {
+                                    loadRotation(selectedStation);
+                                    refreshAnalytics();
                                     await getScheduleBlocks();
                                 }
                             }

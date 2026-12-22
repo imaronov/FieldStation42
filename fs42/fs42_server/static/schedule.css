@@ -1,0 +1,409 @@
+.schedule-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+}
+
+.schedule-page [hidden],
+#station-summary:has(#station-summary-table:empty) {
+    display: none;
+}
+
+.schedule-panel {
+    box-sizing: border-box;
+    padding: 1rem;
+    border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+    border-radius: 0.5rem;
+}
+
+.schedule-panel > h2 {
+    margin: 0 0 0.75rem;
+    font-size: 1.15rem;
+}
+
+.schedule-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.75rem;
+}
+
+.schedule-field {
+    display: grid;
+    gap: 0.35rem;
+    min-width: 0;
+}
+
+.schedule-page .schedule-field :is(input, select) {
+    box-sizing: border-box;
+    max-width: 100%;
+    margin: 0;
+}
+
+.schedule-page details.schedule-panel > summary {
+    cursor: pointer;
+    font-size: 1.15rem;
+    font-weight: 650;
+}
+
+.schedule-page details[open] > summary {
+    margin-bottom: 0.75rem;
+}
+
+.schedule-filter {
+    width: min(100%, 24rem);
+    margin-bottom: 0.75rem;
+}
+
+.schedule-scroll,
+#station-summary-table {
+    overflow-x: auto;
+}
+
+.schedule-scroll > table {
+    width: 100%;
+}
+
+#rotation-view th:not(:first-child),
+#rotation-view td:not(:first-child) {
+    white-space: nowrap;
+}
+
+#rotation-view th .pure-button {
+    font-weight: 600;
+}
+
+#rotation-files td:first-child {
+    overflow-wrap: anywhere;
+}
+
+#rotation-files tr {
+    cursor: pointer;
+}
+
+#rotation-files tr:is(:hover, :focus-within) {
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
+}
+
+.rotation-file-button {
+    background: none;
+    border: 0;
+    color: inherit;
+    padding: 0;
+    text-align: start;
+    text-decoration: underline;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+#rotation-upcoming-dialog {
+    box-sizing: border-box;
+    width: min(34rem, calc(100% - 2rem));
+    max-height: 80vh;
+    max-height: 80dvh;
+    padding: 1rem;
+    border: 1px solid currentColor;
+    border-radius: 0.5rem;
+    background: #161b22;
+    color: #e6e6e6;
+    overflow-wrap: anywhere;
+}
+
+#rotation-upcoming-dialog[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+#rotation-upcoming-dialog::backdrop {
+    background: rgb(0 0 0 / 60%);
+}
+
+.schedule-dialog-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.schedule-dialog-header h2 {
+    margin: 0;
+    color: inherit;
+    font-size: 1.25rem;
+}
+
+.schedule-dialog-details {
+    margin: 0.75rem 0 1rem;
+}
+
+#rotation-upcoming-file,
+#rotation-upcoming-status {
+    margin: 0;
+    color: inherit;
+}
+
+#rotation-upcoming-file {
+    font-weight: 600;
+}
+
+#rotation-upcoming-status {
+    margin-top: 0.35rem;
+    color: #b5bfcb;
+}
+
+.schedule-airing-calendar {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.schedule-calendar-toolbar {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+    text-align: center;
+}
+
+.schedule-calendar-toolbar h3 {
+    margin: 0;
+    color: inherit;
+    font-size: 1rem;
+}
+
+.schedule-calendar-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0.25rem;
+    text-align: center;
+}
+
+.schedule-calendar-weekday {
+    font-size: 0.75rem;
+    color: #b5bfcb;
+}
+
+.schedule-calendar-day {
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    padding: 0.2rem;
+    border: 1px solid #30363d;
+    border-radius: 0.35rem;
+}
+
+button.schedule-calendar-day {
+    background: #263342;
+    color: #e6e6e6;
+    cursor: pointer;
+}
+
+button.schedule-calendar-day[aria-pressed="true"] {
+    background: #61afef;
+    color: #0d1117;
+    border-color: #61afef;
+}
+
+.schedule-calendar-day small {
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+
+.schedule-airing-days {
+    margin-top: 0.75rem;
+}
+
+.schedule-airing-days h3 {
+    margin: 0;
+    padding: 0.6rem 0.75rem;
+    border-radius: 0.35rem 0.35rem 0 0;
+    background: #263342;
+    color: inherit;
+    font-size: 0.95rem;
+}
+
+.schedule-airing-days ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.schedule-airing-days li {
+    padding: 0.6rem 0.75rem;
+    border-bottom: 1px solid #30363d;
+    color: inherit;
+    font-variant-numeric: tabular-nums;
+}
+
+#rotation-view .schedule-scroll {
+    max-height: 55vh;
+    max-height: 55dvh;
+}
+
+#rotation-view .pure-table {
+    overflow: visible;
+}
+
+#rotation-view th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+
+@media (max-width: 48em) {
+    .schedule-manager #mainMenu:not(.pure-menu-active) > .pure-menu-list {
+        display: none !important;
+    }
+
+    .schedule-manager #mainMenu.pure-menu-active > .pure-menu-list {
+        display: flex !important;
+        flex-direction: column;
+        width: 100%;
+    }
+
+    .schedule-manager #mainMenu .pure-menu-item {
+        display: block;
+        width: 100%;
+    }
+
+    #rotation-view .pure-table {
+        display: table;
+        min-width: 30rem;
+    }
+
+    #rotation-view .pure-table thead {
+        display: table-header-group;
+    }
+
+    #rotation-view .pure-table tbody {
+        display: table-row-group;
+    }
+
+    #rotation-view .pure-table tr {
+        display: table-row;
+    }
+
+    #rotation-view .pure-table td,
+    #rotation-view .pure-table th {
+        display: table-cell;
+    }
+
+    #rotation-view .pure-table td::before {
+        content: none;
+    }
+
+    #rotation-view th .pure-button {
+        margin: 0;
+        padding: 0.5rem;
+    }
+}
+
+@media (max-width: 36rem) {
+    .schedule-manager > .pure-g {
+        margin: 0.5rem;
+        padding: 0.75rem;
+    }
+
+    #station-summary {
+        margin-bottom: 0;
+    }
+
+    .schedule-toolbar .schedule-field {
+        flex-basis: 100%;
+    }
+
+    .schedule-page .schedule-panel {
+        padding: 0.75rem;
+    }
+
+    .schedule-page .schedule-field :is(input, select) {
+        min-height: 2.75rem;
+        font-size: 1rem;
+    }
+
+    #rotation-view .pure-table,
+    #rotation-view .pure-table :is(thead, tbody) {
+        display: block;
+        min-width: 0;
+    }
+
+    #rotation-view .pure-table thead {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+    }
+
+    #rotation-view .pure-table thead tr {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem;
+        margin: 0;
+        padding: 0.35rem;
+        background: #161b22;
+    }
+
+    #rotation-view .pure-table th {
+        display: block;
+        position: static;
+        padding: 0;
+        border: 0;
+    }
+
+    #rotation-view .pure-table th .pure-button {
+        font-size: 0.8rem;
+        min-height: 2rem;
+    }
+
+    #rotation-view .pure-table tbody tr {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.35rem 0.65rem;
+        padding: 0.65rem;
+        margin: 0.35rem 0;
+    }
+
+    #rotation-view .pure-table td {
+        display: block;
+        padding: 0;
+        border: 0;
+        white-space: normal;
+    }
+
+    #rotation-view .pure-table td:first-child,
+    #rotation-view .pure-table td:last-child {
+        grid-column: 1 / -1;
+    }
+
+    #rotation-view .pure-table td[data-label]::before {
+        display: block;
+        content: attr(data-label);
+        margin-bottom: 0.15rem;
+        font-size: 0.75rem;
+    }
+
+    #rotation-view .pure-table td:last-child[data-label]::before {
+        display: inline;
+        margin-inline-end: 0.5rem;
+    }
+
+    #rotation-upcoming-dialog {
+        width: calc(100% - 1rem);
+        max-width: none;
+        max-height: calc(100vh - 1rem);
+        max-height: calc(100dvh - 1rem);
+        padding: 0.75rem;
+    }
+
+    .schedule-dialog-header .pure-button,
+    .schedule-calendar-toolbar .pure-button {
+        min-width: 2.75rem;
+        min-height: 2.75rem;
+        margin: 0;
+    }
+
+    .schedule-calendar-grid {
+        gap: 0.15rem;
+    }
+}

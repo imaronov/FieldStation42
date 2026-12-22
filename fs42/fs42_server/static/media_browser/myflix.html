@@ -2,16 +2,19 @@
 <html lang="en">
 	<head>
 		<meta charset="UTF-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 		<title>Media Browser</title>
-		<link rel="stylesheet" href="media_browser.css" />
-		<script src="../fs42_client.js"></script>
+		<link rel="stylesheet" href="media_browser.css?v=portrait-menu" />
+		<script src="../fs42_client.js?v=history-refresh"></script>
 	</head>
 	<body>
 		<main id="app" class="app" aria-busy="true">
 			<header class="topbar">
 				<div id="station-title" class="brand">MYFLIX</div>
-				<nav aria-label="Library sections">
+				<button id="library-menu-toggle" class="library-menu-toggle" type="button" aria-label="Library menu" aria-controls="library-navigation" aria-expanded="false">
+					<span aria-hidden="true"></span>
+				</button>
+				<nav id="library-navigation" aria-label="Library sections">
 					<button
 						class="nav-item active"
 						type="button"
@@ -36,10 +39,13 @@
 					>
 						TV Shows
 					</button>
+					<button class="nav-item" type="button" data-library-filter="settings" aria-pressed="false">
+						Settings
+					</button>
 				</nav>
 				<div id="channel-number" class="channel-number"></div>
 			</header>
-			<section id="library-toolbar" class="library-toolbar" hidden>
+			<section id="movie-toolbar" class="library-toolbar" hidden>
 				<label for="movie-search">Search Movies</label>
 				<input
 					id="movie-search"
@@ -47,6 +53,11 @@
 					placeholder="Search movies by title…"
 					autocomplete="off"
 				/>
+			</section>
+
+			<section id="show-toolbar" class="library-toolbar" hidden>
+				<label for="show-search">Search TV Shows</label>
+				<input id="show-search" type="search" placeholder="Search TV shows by title…" autocomplete="off" />
 			</section>
 
 			<section id="hero" class="hero" aria-live="polite">
@@ -66,6 +77,88 @@
 				class="rails"
 				aria-label="Movies and television shows"
 			></section>
+			<section id="library-settings" class="library-settings" aria-labelledby="settings-title" hidden>
+				<div id="settings-menu" class="settings-panel settings-menu">
+					<h1 id="settings-title">Settings</h1>
+					<section class="settings-group" aria-labelledby="settings-playback-heading">
+						<h2 id="settings-playback-heading">Playback</h2>
+						<button id="settings-autoplay" class="settings-show settings-category" type="button" role="switch" aria-checked="true" aria-labelledby="settings-autoplay-label" aria-describedby="settings-autoplay-description">
+							<span class="settings-option-label">
+								<span id="settings-autoplay-label">Autoplay Next Episode</span>
+								<span id="settings-autoplay-description" class="settings-option-description">Start the next episode after a 5-second countdown.</span>
+							</span>
+							<span class="category-switch" aria-hidden="true"></span>
+						</button>
+						<button id="settings-browser-playback" class="settings-show settings-category" type="button" role="switch" aria-checked="false" aria-labelledby="browser-playback-label" aria-describedby="browser-playback-description">
+							<span class="settings-option-label">
+								<span id="browser-playback-label">Browser Playback</span>
+								<span id="browser-playback-description" class="settings-option-description">Play supported videos in MyFlix. Turn off to use MPV.</span>
+							</span>
+							<span class="category-switch" aria-hidden="true"></span>
+						</button>
+					</section>
+					<section class="settings-group" aria-labelledby="settings-home-heading">
+						<h2 id="settings-home-heading">Home Screen</h2>
+						<button id="settings-display" class="settings-show settings-link" type="button">Display on Home Screen</button>
+					</section>
+					<section class="settings-group" aria-labelledby="settings-history-heading">
+						<h2 id="settings-history-heading">Watch History</h2>
+						<button id="settings-show-progress" class="settings-show settings-link" type="button">TV Show Progress</button>
+						<button id="settings-movie-progress" class="settings-show settings-link" type="button">Movie Progress</button>
+					</section>
+					<section class="settings-group" aria-labelledby="settings-catalog-heading">
+						<h2 id="settings-catalog-heading">Catalog Maintenance</h2>
+						<button id="settings-refresh-catalog" class="settings-show" type="button" aria-labelledby="refresh-catalog-label" aria-describedby="refresh-catalog-description">
+							<span class="settings-option-label">
+								<span id="refresh-catalog-label">Refresh Catalog</span>
+								<span id="refresh-catalog-description" class="settings-option-description">Scans for library changes and fills in missing metadata. Missing durations are cached in the background.</span>
+							</span>
+						</button>
+						<button id="settings-clear-cache" class="settings-show" type="button" aria-labelledby="clear-cache-label" aria-describedby="clear-cache-description">
+							<span class="settings-option-label">
+								<span id="clear-cache-label">Clear Cache</span>
+								<span id="clear-cache-description" class="settings-option-description">Deletes cached catalog and metadata. Keeps watch history.</span>
+							</span>
+						</button>
+						<progress id="catalog-progress" class="catalog-progress" aria-label="Catalog progress" hidden></progress>
+						<p id="catalog-status" role="status" hidden></p>
+					</section>
+					<section class="settings-group" aria-labelledby="settings-refresh-heading">
+						<h2 id="settings-refresh-heading">Advanced Refresh Settings</h2>
+						<label class="catalog-poll-option" for="catalog-threads">
+							<span class="settings-option-label">
+								<span>Refresh Threads</span>
+								<span class="settings-option-description">Controls how many refresh tasks and status requests can run in parallel. Set to 1 for sequential checks.</span>
+							</span>
+							<input id="catalog-threads" type="number" min="1" max="8" step="1" value="4" />
+						</label>
+						<label class="catalog-poll-option" for="catalog-pause">
+							<span class="settings-option-label">
+								<span>Status Check Pause (ms)</span>
+								<span class="settings-option-description">Wait between rounds of status requests. Set to 0 for no pause.</span>
+							</span>
+							<input id="catalog-pause" type="number" min="0" max="5000" step="1" value="0" />
+						</label>
+					</section>
+				</div>
+				<section id="settings-progress" class="settings-panel" aria-labelledby="settings-progress-title" hidden>
+					<button id="settings-back" class="nav-item settings-back" type="button">Back to Settings</button>
+					<h1 id="settings-progress-title">TV Show Progress</h1>
+					<div id="settings-progress-list" class="settings-shows"></div>
+					<div class="settings-actions" hidden>
+						<button id="settings-restart" class="details-play" type="button">Restart Show</button>
+						<button id="settings-reset-progress" class="details-play" type="button" hidden>Reset Progress</button>
+						<button id="settings-clear-history" class="details-play" type="button">Clear Watch History</button>
+					</div>
+					<p id="history-status" role="status" hidden></p>
+				</section>
+				<section id="display-settings" class="settings-panel" aria-labelledby="display-settings-title" hidden>
+					<button id="display-back" class="nav-item settings-back" type="button">Back to Settings</button>
+					<h1 id="display-settings-title">Home Categories</h1>
+					<div id="display-categories" class="settings-shows"></div>
+					<p id="display-status" role="status" hidden></p>
+				</section>
+			</section>
 		</main>
 
 		<div id="details-modal" class="details-modal" hidden>
@@ -94,6 +187,10 @@
 						<button id="details-play" class="details-play" type="button" hidden>
 							▶ Play
 						</button>
+						<button id="details-start-over" class="details-play" type="button" hidden>
+							Restart
+						</button>
+						<button id="details-resume" class="details-play" type="button" hidden></button>
 					</div>
 				</div>
 				<aside
@@ -120,11 +217,30 @@
 			</section>
 		</div>
 
+		<section id="browser-player" class="browser-player" role="dialog" aria-modal="true" aria-labelledby="browser-video-title" hidden>
+			<div class="browser-player-header">
+				<h2 id="browser-video-title"></h2>
+				<div class="browser-player-actions">
+					<button id="browser-fullscreen" class="details-play" type="button" hidden>Fullscreen</button>
+					<button id="browser-stop" class="details-play" type="button">Stop</button>
+				</div>
+			</div>
+			<video id="browser-video" controls playsinline tabindex="0" aria-labelledby="browser-video-title"></video>
+			<p id="browser-video-status" role="status" hidden></p>
+		</section>
+		<div id="autoplay-countdown" class="autoplay-countdown" role="dialog" aria-modal="true" aria-labelledby="autoplay-time" hidden>
+			<div class="autoplay-card">
+				<h2 id="autoplay-time"></h2>
+				<p id="autoplay-episode"></p>
+				<button id="autoplay-cancel" class="details-play" type="button">Cancel</button>
+				<p id="autoplay-error" role="status" hidden></p>
+			</div>
+		</div>
 		<div id="message" class="message loading" role="status">
 			<div id="loading-station-name" class="loading-station-name"></div>
 			<span class="loading-spinner" aria-hidden="true"></span>
 			<span class="visually-hidden">Loading your library…</span>
 		</div>
-		<script src="media_browser.js"></script>
+		<script src="media_browser.js?v=background-durations"></script>
 	</body>
 </html>

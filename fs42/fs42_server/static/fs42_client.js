@@ -4,10 +4,13 @@ const API_BASE_URL = window.location.protocol.startsWith('http')
     ? window.location.origin
     : 'http://localhost:4242';
 
-async function apiGet(endpoint) {
-    const response = await fetch(`${API_BASE_URL}/${endpoint}`);
+async function apiGet(endpoint, options) {
+    const response = await fetch(`${API_BASE_URL}/${endpoint}`, options);
     if (!response.ok) {
-        throw new Error(`GET ${endpoint} failed: ${response.status}`);
+        const errorData = await response.json().catch(() => null);
+        const error = new Error(`GET ${endpoint} failed: ${response.status}`);
+        error.detail = errorData?.detail || errorData?.message;
+        throw error;
     }
     console.log(`GET ${endpoint} response:`, response);
     return response.json();
