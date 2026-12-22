@@ -13,7 +13,7 @@
 			href="https://unpkg.com/purecss@3.0.0/build/grids-responsive-min.css"
 		/>
 		<link rel="stylesheet" id="theme-css" href="/static/themes/default.css" />
-		<link rel="stylesheet" href="/static/catalog_directory_manager.css?v=repair-search" />
+		<link rel="stylesheet" href="/static/catalog_directory_manager.css?v=tmdb-highlight-preview" />
 	</head>
 	<body>
 		<main class="cdm-page">
@@ -160,6 +160,7 @@
 										</th>
 										<th scope="col">Before</th>
 										<th scope="col">After</th>
+										<th scope="col" class="normalize-tmdb-column">TMDB</th>
 									</tr>
 								</thead>
 								<tbody id="normalize-changes"></tbody>
@@ -798,8 +799,8 @@
 									{ mount, path },
 								);
 								const folder = path.slice(0, path.lastIndexOf('/') + 1);
-								const options = (preview.options || [preview]).map(({ name, token, differences = [] }) => ({
-									path, name, token, differences, destination: folder + name,
+								const options = (preview.options || [preview]).map(({ name, token, differences = [], tmdb_id, poster_url }) => ({
+									path, name, token, differences, tmdb_id, poster_url, destination: folder + name,
 								}));
 								previews[index] = { path, options, requiresChoice: preview.requires_choice };
 							} catch (error) {
@@ -853,7 +854,7 @@
 							const confirm = $('normalize-confirm');
 							const choices = [];
 							$('normalize-changes').replaceChildren(
-								...changes.map(({ path, options, requiresChoice }) => {
+								...changes.map(({ path, options, requiresChoice }, rowIndex) => {
 									const row = document.createElement('tr');
 									const selection = row.insertCell();
 									selection.className = 'normalize-select';
@@ -872,27 +873,148 @@
 										before.append(folder);
 									}
 									const after = row.insertCell();
+									after.className = 'normalize-after';
+									const tmdb = row.insertCell();
+									tmdb.className = 'normalize-tmdb-column';
 									if (choice.option) {
 										after.textContent = choice.option.name;
 									} else {
-										const select = document.createElement('select');
-										select.className = 'normalize-name-options';
-										select.setAttribute('aria-label', `New filename for ${path}`);
-										select.add(new Option('Choose a filename', ''));
-										for (const [index, option] of options.entries()) {
-											const flags = [...option.differences];
-											if (option.destination === path) flags.push('Keep current');
-											const label = [option.name, ...flags].join(' — ');
-											select.add(new Option(label, String(index)));
+										const matchButton = document.createElement('button');
+										const matchList = document.createElement('div');
+										const placeholder = 'Choose a filename';
+										matchButton.type = 'button';
+										matchButton.className = 'pure-button normalize-name-options';
+										matchButton.textContent = placeholder;
+										matchButton.setAttribute('aria-expanded', 'false');
+										matchList.className = 'normalize-match-list';
+										matchList.id = `normalize-match-list-${rowIndex}`;
+										matchList.hidden = true;
+										matchList.setAttribute('role', 'group');
+										matchList.setAttribute('aria-label', `New filename for ${path}`);
+										matchButton.setAttribute('aria-controls', matchList.id);
+										const tmdbLink = document.createElement('a');
+										tmdbLink.className = 'normalize-poster-link';
+										tmdbLink.target = '_blank';
+										tmdbLink.rel = 'noopener noreferrer';
+										const poster = document.createElement('img');
+										poster.className = 'normalize-tmdb-poster';
+										poster.width = 56;
+										poster.height = 84;
+										poster.loading = 'lazy';
+										const previewPoster = document.createElement('img');
+										previewPoster.className = 'normalize-poster-preview';
+										previewPoster.alt = '';
+										let previewDismissTimer;
+										for (const control of [matchButton, matchList, tmdbLink]) {
+											control.addEventListener('pointerenter', () => clearTimeout(previewDismissTimer));
+											control.addEventListener('pointerleave', () => {
+												clearTimeout(previewDismissTimer);
+												previewDismissTimer = setTimeout(() => {
+													tmdbLink.classList.remove('normalize-preview-highlighted');
+												}, 140);
+											});
 										}
-										checkbox.disabled = true;
-										select.onchange = () => {
-											choice.option = select.value === '' ? null : options[Number(select.value)];
-											checkbox.checked = false;
-											checkbox.disabled = !choice.option || choice.option.destination === path;
-											updateRenameSelection();
+										const positionPosterPreview = () => {
+											if (!tmdbLink.contains(poster)) return;
+											const anchor = poster.getBoundingClientRect();
+											const gap = 8;
+											const viewport = document.documentElement;
+											const preferredWidth = Math.min(180, viewport.clientHeight * 0.48);
+											const spaceRight = viewport.clientWidth - anchor.right - 2 * gap;
+											const spaceLeft = anchor.left - 2 * gap;
+											const onRight = spaceRight >= preferredWidth || spaceRight >= spaceLeft;
+											const width = Math.max(0, Math.min(preferredWidth, onRight ? spaceRight : spaceLeft));
+											const height = width * 1.5;
+											const top = Math.max(gap, Math.min(anchor.top + (anchor.height - height) / 2,
+												viewport.clientHeight - height - gap));
+											previewPoster.style.left = `${onRight ? anchor.right + gap : anchor.left - width - gap}px`;
+											previewPoster.style.top = `${top}px`;
+											previewPoster.style.width = `${width}px`;
+											previewPoster.style.height = `${height}px`;
 										};
-										after.append(select);
+										tmdbLink.addEventListener('pointerenter', positionPosterPreview);
+										tmdbLink.addEventListener('focus', positionPosterPreview);
+										poster.onerror = () => { tmdbLink.textContent = 'TMDB ↗'; };
+										const updateTmdbPreview = (highlighted = null) => {
+											clearTimeout(previewDismissTimer);
+											const match = highlighted || choice.option || (options.length === 1 ? options[0] : null);
+											tmdbLink.classList.toggle('normalize-preview-highlighted', Boolean(highlighted));
+											const id = match?.tmdb_id;
+											if (Number.isSafeInteger(id) && id > 0) {
+												tmdbLink.href = `https://www.themoviedb.org/movie/${id}`;
+												tmdbLink.setAttribute('aria-label', `View ${match.name} on TMDB (opens in a new tab)`);
+												tmdb.append(tmdbLink);
+											} else {
+												tmdbLink.remove();
+												return;
+											}
+											const posterUrl = match.poster_url;
+											if (posterUrl?.startsWith('https://image.tmdb.org/t/p/')) {
+												poster.alt = `Cover for ${match.name}`;
+												tmdbLink.replaceChildren(poster, previewPoster);
+												poster.src = posterUrl;
+												previewPoster.src = posterUrl;
+												positionPosterPreview();
+											} else {
+												tmdbLink.textContent = 'TMDB ↗';
+												poster.removeAttribute('src');
+												previewPoster.removeAttribute('src');
+											}
+										};
+										const setMatchListOpen = (open) => {
+											matchList.hidden = !open;
+											matchButton.setAttribute('aria-expanded', String(open));
+											if (!open) updateTmdbPreview();
+										};
+										const matchOptions = [null, ...options].map((option) => {
+											const button = document.createElement('button');
+											const flags = option ? [...option.differences] : [];
+											if (option?.destination === path) flags.push('Keep current');
+											const label = option ? [option.name, ...flags].join(' — ') : placeholder;
+											button.type = 'button';
+											button.className = 'pure-button';
+											button.textContent = label;
+											button.addEventListener('pointerenter', () => updateTmdbPreview(option));
+											button.addEventListener('focus', () => updateTmdbPreview(option));
+											button.onclick = () => {
+												choice.option = option;
+												matchButton.textContent = label;
+												checkbox.checked = false;
+												checkbox.disabled = !option || option.destination === path;
+												setMatchListOpen(false);
+												matchButton.focus();
+												updateRenameSelection();
+											};
+											return button;
+										});
+										matchList.append(...matchOptions);
+										checkbox.disabled = true;
+										matchButton.onclick = () => {
+											const open = matchList.hidden;
+											setMatchListOpen(open);
+											if (open) matchOptions[options.indexOf(choice.option) + 1].focus();
+										};
+										after.addEventListener('keydown', (event) => {
+											if (event.key === 'Escape' && !matchList.hidden) {
+												event.preventDefault();
+												setMatchListOpen(false);
+												matchButton.focus();
+											}
+											if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+											event.preventDefault();
+											setMatchListOpen(true);
+											const index = matchOptions.indexOf(document.activeElement);
+											const step = event.key === 'ArrowDown' ? 1 : -1;
+											const next = index < 0 ? (step > 0 ? 1 : matchOptions.length - 1) : index + step;
+											matchOptions[Math.max(0, Math.min(next, matchOptions.length - 1))].focus();
+										});
+										row.addEventListener('focusout', (event) => {
+											if (!matchList.hidden && !after.contains(event.relatedTarget) && !tmdb.contains(event.relatedTarget)) {
+												setMatchListOpen(false);
+											}
+										});
+										after.append(matchButton, matchList);
+										updateTmdbPreview();
 									}
 									return row;
 								}),

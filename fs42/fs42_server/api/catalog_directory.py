@@ -701,6 +701,8 @@ def preview_tmdb_name(request: CheckTMDBRequest):
                     names[filename] = {
                         "name": filename, "token": _normalization_token(source, filename),
                         "differences": match["rename_differences"],
+                        "tmdb_id": match.get("tmdb_id"),
+                        "poster_url": match.get("poster_url"),
                     }
             if not names:
                 raise HTTPException(status_code=404, detail="No plausible TMDB movie match found for this filename.")

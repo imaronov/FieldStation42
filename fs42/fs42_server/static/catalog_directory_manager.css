@@ -198,8 +198,40 @@
 .normalize-comparison td + td {
 	border-left: 1px solid #3b4653;
 }
-.normalize-comparison td:last-child {
+.normalize-comparison .normalize-after {
 	color: #c2efd2;
+}
+.normalize-comparison .normalize-tmdb-column {
+	width: clamp(5rem, 15vw, 8rem);
+}
+.normalize-tmdb-poster {
+	display: block;
+	margin-top: 0.4rem;
+	max-width: 100%;
+	object-fit: contain;
+	object-position: top left;
+	border-radius: 4px;
+}
+.normalize-poster-link {
+	display: inline-block;
+}
+.normalize-poster-preview {
+	display: none;
+	position: fixed;
+	z-index: 2;
+	object-fit: contain;
+	border-radius: 6px;
+	box-shadow: 0 8px 32px #000b;
+	pointer-events: none;
+}
+.normalize-poster-link:focus-visible .normalize-poster-preview,
+.normalize-preview-highlighted .normalize-poster-preview {
+	display: block;
+}
+@media (hover: hover) {
+	.normalize-poster-link:hover .normalize-poster-preview {
+		display: block;
+	}
 }
 .normalize-comparison .normalize-select {
 	width: 3rem;
@@ -226,6 +258,32 @@
 .normalize-name-options {
 	width: 100%;
 	min-width: 0;
+	text-align: left;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.normalize-name-options::after {
+	content: ' ▾';
+}
+.normalize-match-list {
+	display: grid;
+	gap: 2px;
+	max-height: 15rem;
+	overflow-y: auto;
+	margin-top: 0.25rem;
+}
+.normalize-match-list[hidden] {
+	display: none;
+}
+.normalize-match-list button {
+	text-align: left;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.normalize-match-list button:hover,
+.normalize-match-list button:focus-visible {
+	background: #34465a;
+	color: #fff;
 }
 .normalize-comparison small {
 	display: block;
