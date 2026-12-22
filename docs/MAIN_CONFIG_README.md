@@ -9,6 +9,8 @@ This document describes the main configuration file (`confs/main_config.json`) w
 - [Custom Holidays](#custom-holidays)
 - [Following Symlinks in Static Directories](#following-symlinks-in-static-directories)
 - [Custom Title Patterns](#custom-title-patterns)
+- [Uppercase Words in Titles](#uppercase-words-in-titles)
+- [Headless Mode](#headless-mode)
 
 ## Overview
 
@@ -42,9 +44,11 @@ The `confs/main_config.json` file is optional. If it doesn't exist, FieldStation
 | `time_format` | string | `"%H:%M"` | Format for displaying times (strftime format) |
 | `date_time_format` | string | `"%Y-%m-%dT%H:%M:%S"` | Format for date/time values (strftime format) |
 | `start_mpv` | boolean | `true` | Whether to start mpv player automatically |
+| `headless` | boolean | `false` | Run without a display, for audio-only setups like a radio simulator (see below) |
 | `db_path` | string | `"runtime/fs42_fluid.db"` | Path to the SQLite database |
-| `normalize_titles` | boolean | `false` | Enable automatic title normalization from filenames |
+| `normalize_titles` | boolean | `true` | Enable automatic title normalization from filenames |
 | `title_patterns` | array | `[]` | Custom regex patterns for title parsing (see below) |
+| `title_uppercase_words` | array | `[]` | Extra words to show in all capitals in cleaned-up titles (see below) |
 | `custom_holidays` | object | `{}` | Named yearly dates to use in schedules and hints (see below) |
 | `follow_static_symlinks` | boolean | `false` | Serve symlinks that point outside the static directories (see below) |
 | `api_key` | string | none | Requires this key for the web console and API. Not set means no security (see [API_SECURITY.md](API_SECURITY.md)) |
@@ -264,6 +268,44 @@ Before adding patterns to your config:
   }
 }
 ```
+
+## Uppercase Words in Titles
+
+When `normalize_titles` cleans up a title, each word is capitalized: `the x files` becomes "The X Files". Acronyms and Roman numerals such as `FBI`, `NYPD`, `MTV` and `III` are on a built-in list and are written in all capitals instead.
+
+To add your own words to that list, use `title_uppercase_words`:
+
+```json
+{
+  "title_uppercase_words": ["SNL", "TGIF"]
+}
+```
+
+With that setting, `snl best of - s01e01.mp4` is shown as "SNL Best Of" instead of "Snl Best Of".
+
+- Matching ignores case, so `"snl"` and `"SNL"` do the same thing
+- Your words are added to the built-in list; they don't replace it
+- Each entry must be a single word without spaces, dots, dashes or underscores. Those characters are turned into spaces before words are matched, so an entry like `"S.N.L"` could never match
+- Only applies when `normalize_titles` is on. Guide titles that come from NFO metadata are used as written
+
+In the web console, this is the **Uppercase words** field under **Titles & Metadata**. Separate words with spaces.
+
+## Headless Mode
+
+Set `headless` to run with no display attached, such as a radio simulator that only plays audio:
+
+```json
+{
+  "headless": true
+}
+```
+
+- mpv plays with no video output (`vo=null`) and no album art (`audio-display=no`), and no window is opened
+- On-screen overlays are skipped: Now Playing, NFO overlays, the parental controls PIN prompt, and tickers. A locked station still needs its PIN, entered from the remote or the API
+- The setting is read when the player starts, so restart after changing it
+- If `start_mpv` is `false`, FieldStation42 can't pass these options - start your own mpv with `--vo=null --audio-display=no`
+
+Not supported in headless mode: guide channels (classic and custom web guide), web channels (including PPV and WeatherStar), autobumps, video channels, and the OSD (don't run the `fs42-osd` service).
 
 ## Validation and Error Handling
 
