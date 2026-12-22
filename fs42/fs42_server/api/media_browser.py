@@ -43,6 +43,8 @@ _catalog_lock = threading.Lock()
 _catalog_clearing = False
 _catalog_states = {}
 _catalog_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="myflix-catalog")
+_duration_cache_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="myflix-duration-cache")
+_duration_jobs = {}
 _metadata_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="myflix-metadata")
 _episode_metadata_locks = tuple(threading.Lock() for _ in range(32))
 _episode_cache_epoch = 0
@@ -98,7 +100,9 @@ def _is_video_file(path):
     return os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS
 
 
-def _read_nfo(path):
+def _read_nfo(path, directory_files=None):
+    if directory_files is not None and os.path.normcase(os.path.splitext(os.path.basename(path))[0] + ".nfo") not in directory_files:
+        return {}, {}
     metadata = NFOAgent.read_metadata_from_disk(path)
     fields = NFOAgent.display_fields(metadata) if metadata else None
     return metadata or {}, fields or {}
@@ -114,10 +118,12 @@ def _read_tvshow_nfo(directory):
     return metadata if metadata.get("type") == "tvshow" else {}
 
 
-def _find_sidecar_image(path):
+def _find_sidecar_image(path, directory_files=None):
     base_path = os.path.splitext(path)[0]
     for extension in IMAGE_EXTENSIONS:
         candidate = base_path + extension
+        if directory_files is not None and os.path.normcase(os.path.basename(candidate)) not in directory_files:
+            continue
         if os.path.isfile(candidate):
             return candidate
     return None
@@ -140,10 +146,10 @@ def _art_url(channel_number, library, image_path):
     return f"/media-browser/{channel_number}/art/{library['id']}/{quote(relative, safe='/')}"
 
 
-def _media_item(path, channel_number, library, fallback_title=None, *, nfo=None):
-    metadata, fields = _read_nfo(path) if nfo is None else nfo
+def _media_item(path, channel_number, library, fallback_title=None, *, nfo=None, directory_files=None):
+    metadata, fields = _read_nfo(path, directory_files) if nfo is None else nfo
     filename_title = os.path.splitext(os.path.basename(path))[0]
-    image_url = _art_url(channel_number, library, _find_sidecar_image(path))
+    image_url = _art_url(channel_number, library, _find_sidecar_image(path, directory_files))
     title = fields.get("title") or fallback_title or filename_title
     genres = metadata.get("genre", [])
     if isinstance(genres, str):
@@ -165,16 +171,18 @@ def _media_item(path, channel_number, library, fallback_title=None, *, nfo=None)
     }
 
 
-def scan_movie_library(channel_number, library, *, executor=None):
-    paths = (
-        os.path.join(directory, filename)
-        for directory, _, filenames in os.walk(library["path"], followlinks=True)
-        for filename in sorted(filenames)
-        if _is_video_file(filename)
-    )
+def _walk_media_files(root, *, sort_files=False):
+    for directory, _, filenames in os.walk(root, followlinks=True):
+        directory_files = {os.path.normcase(filename) for filename in filenames}
+        for filename in sorted(filenames) if sort_files else filenames:
+            if _is_video_file(filename):
+                yield os.path.join(directory, filename), directory_files
 
-    def scan(path):
-        item = _media_item(path, channel_number, library)
+
+def scan_movie_library(channel_number, library, *, executor=None):
+    def scan(entry):
+        path, directory_files = entry
+        item = _media_item(path, channel_number, library, directory_files=directory_files)
         movie_path = os.path.relpath(path, library["path"]).replace(os.sep, "/")
         item.update({
             "library_id": library["id"],
@@ -184,6 +192,7 @@ def scan_movie_library(channel_number, library, *, executor=None):
         })
         return item
 
+    paths = _walk_media_files(library["path"], sort_files=True)
     items = executor.map(scan, paths) if executor is not None else map(scan, paths)
     return sorted(items, key=lambda item: item["title"].casefold())
 
@@ -219,22 +228,15 @@ def _scan_show_directory(channel_number, library, show_directory, loose_files=No
     else:
         tvmaze_show_query = show_title
     tvmaze_id_query = tvmaze_helper.show_id_query(show_metadata)
-    episode_paths = list(loose_files or [])
-    if not loose_files:
-        for directory, _, filenames in os.walk(show_directory, followlinks=True):
-            episode_paths.extend(
-                os.path.join(directory, filename)
-                for filename in filenames
-                if _is_video_file(filename)
-            )
+    episode_paths = ((path, None) for path in loose_files) if loose_files else _walk_media_files(show_directory)
 
     seasons = {}
     latest = 0
     first_episode_image = None
-    for path in episode_paths:
-        metadata, fields = _read_nfo(path)
+    for path, directory_files in episode_paths:
+        metadata, fields = _read_nfo(path, directory_files)
         season_number, episode_number = _episode_numbers(metadata, path)
-        episode_item = _media_item(path, channel_number, library, nfo=(metadata, fields))
+        episode_item = _media_item(path, channel_number, library, nfo=(metadata, fields), directory_files=directory_files)
         relative_path = os.path.relpath(path, library["path"]).replace(os.sep, "/")
         media_url = f"{library['id']}/{quote(relative_path, safe='/')}"
         series = metadata.get("show_title") or show_title
@@ -378,7 +380,7 @@ def _apply_cached_durations(items, durations, missing_durations=None):
         if cached and cached[:2] == version:
             item["runtime_seconds"] = cached[2]
         elif missing_durations is not None:
-            missing_durations.setdefault((path, version), []).append(item)
+            missing_durations[(path, version)] = item["modified_at"]
 
 
 def _run_metadata_checks(groups, check_group, phase, total, report_progress, *, executor=None):
@@ -436,37 +438,60 @@ def _refresh_movie_metadata(helper, movies_by_title, report_progress, cancelled,
     _run_metadata_checks(movies_by_title.items(), check_movie, "metadata", len(movies_by_title), report_progress, executor=executor)
 
 
-def _warm_catalog_durations(missing_durations, report_progress, cancelled, *, executor, threads):
-    if not missing_durations:
-        return None
-    unavailable = threading.Event()
+def _warm_catalog_durations(missing_durations, cancelled, threads):
+    cached = cached_durations()
+    groups = [(key, modified_at) for key, modified_at in missing_durations.items()
+              if cached.get(key[0], ())[:2] != key[1]]
+    if not groups:
+        return
     indexed = indexed_durations(StationManager().server_conf.get("db_path"))
-    groups = list(missing_durations.items())
     batch_size = min(16, (len(groups) + threads - 1) // threads)
     batches = (groups[index:index + batch_size] for index in range(0, len(groups), batch_size))
 
-    def check_batch(batch, checking):
+    def check_batch(batch):
         measured = []
         try:
-            for (path, version), items in batch:
+            for (path, version), modified_at in batch:
                 if cancelled.is_set():
                     return
-                item = items[0]
-                title = f"{item['show_title']} · {item['title']}" if item.get("show_title") else item["title"]
-                with checking(title):
-                    seconds = _catalog_duration(path, version, item["modified_at"], indexed)
-                    if seconds is not None:
-                        measured.append((path, *version, seconds))
-                        for entry in items:
-                            entry["runtime_seconds"] = seconds
-                    else:
-                        unavailable.set()
+                seconds = _catalog_duration(path, version, modified_at, indexed)
+                if seconds is not None:
+                    measured.append((path, *version, seconds))
         finally:
             store_durations(measured)
 
-    _run_metadata_checks(batches, check_batch, "durations", len(groups), report_progress, executor=executor)
-    if unavailable.is_set():
-        return "Some durations could not be measured and can be retried later."
+    with ThreadPoolExecutor(max_workers=threads, thread_name_prefix="myflix-duration") as executor:
+        for _ in executor.map(check_batch, batches):
+            pass
+
+
+def _cache_pending_durations(state):
+    while True:
+        with _catalog_lock:
+            pending = state.pop("pending_durations", {})
+            if not pending or state["cancelled"].is_set():
+                state.pop("duration_active", None)
+                return
+            state["duration_active"] = pending
+            threads = state["duration_threads"]
+        try:
+            _warm_catalog_durations(pending, state["cancelled"], threads)
+        except Exception:
+            logging.getLogger("MEDIA_BROWSER_API").exception("Could not cache MyFlix durations")
+
+
+def _queue_catalog_durations(state, missing_durations, threads):
+    active = state.get("duration_active", {})
+    pending = state.setdefault("pending_durations", {})
+    pending.update((key, value) for key, value in missing_durations.items() if key not in active)
+    state["duration_threads"] = threads
+    if "duration_active" not in state:
+        state["duration_active"] = {}
+        for job in list(_duration_jobs):
+            if job.done():
+                del _duration_jobs[job]
+        job = _duration_cache_workers.submit(_cache_pending_durations, state)
+        _duration_jobs[job] = state["cancelled"]
 
 
 def _catalog_duration(path, version, modified_at, indexed):
@@ -557,9 +582,6 @@ def _refresh_catalog(channel_number, path, state):
                         catalog, StationManager().server_conf, report_progress, episode_epoch, state["cancelled"],
                         executor=executor,
                     ))
-                    warnings.append(_warm_catalog_durations(
-                        missing_durations, report_progress, state["cancelled"], executor=executor, threads=refresh_threads,
-                    ))
         except Exception:
             logging.getLogger("MEDIA_BROWSER_API").exception("Could not refresh MyFlix catalog for channel %s", channel_number)
             catalog = None
@@ -581,6 +603,8 @@ def _refresh_catalog(channel_number, path, state):
                 warning = " ".join(message for message in warnings if message)
                 if warning and not state.get("refresh_error"):
                     state["refresh_error"] = warning
+                if missing_durations:
+                    _queue_catalog_durations(state, missing_durations, refresh_threads)
             finally:
                 state["last_refresh"] = time.monotonic()
                 state["refreshing"] = False
@@ -601,13 +625,15 @@ def _catalog_config(channel_number):
     }
 
 
-def _catalog_state(channel_number, path, config):
+def _catalog_state(channel_number, path, config, *, defer_build=False):
     state = _catalog_states.get(channel_number)
     if state is None or state["snapshot"]["config"] != config:
         snapshot = _read_catalog_snapshot(path, config)
         if snapshot is None:
-            snapshot = {"config": config, "catalog": _build_catalog(channel_number, config), "revision": uuid4().hex}
-            _save_cache_entry(path, snapshot)
+            catalog = {} if defer_build else _build_catalog(channel_number, config)
+            snapshot = {"config": config, "catalog": catalog, "revision": uuid4().hex}
+            if not defer_build:
+                _save_cache_entry(path, snapshot)
         state = {
             "snapshot": snapshot, "refreshing": False, "last_refresh": float("-inf"),
             "cancelled": threading.Event(),
@@ -623,9 +649,24 @@ def _start_catalog_refresh(channel_number, path, state):
     state["refreshing"] = True
 
 
+def _catalog_status(state):
+    status = {"revision": state["snapshot"]["revision"], "refreshing": state["refreshing"]}
+    if "duration_active" in state:
+        status["caching_durations"] = True
+    if state["refreshing"]:
+        status["progress"] = state.get("progress")
+    if state.get("refresh_error"):
+        status["refresh_error"] = state["refresh_error"]
+    return status
+
+
 @router.get("/{channel_number}")
 def get_catalog(channel_number: int, since: str | None = None, status_only: bool = False):
     """Return the cached catalog and refresh it in the background."""
+    if status_only:
+        with _catalog_lock:
+            if not _catalog_clearing and channel_number in _catalog_states:
+                return _catalog_status(_catalog_states[channel_number])
     config = _catalog_config(channel_number)
     path = CATALOG_CACHE_DIR / f"{channel_number}.json"
     with _catalog_lock:
@@ -639,11 +680,7 @@ def get_catalog(channel_number: int, since: str | None = None, status_only: bool
             _start_catalog_refresh(channel_number, path, state)
             refreshing = True
         snapshot = state["snapshot"]
-        status = {"revision": snapshot["revision"], "refreshing": refreshing}
-        if refreshing:
-            status["progress"] = state.get("progress")
-        if state.get("refresh_error"):
-            status["refresh_error"] = state["refresh_error"]
+        status = _catalog_status(state)
         return status if status_only or since == snapshot["revision"] else {**snapshot["catalog"], **status}
 
 
@@ -664,7 +701,7 @@ def manage_catalog_cache(channel_number: int, action: str, threads: int = 4):
     with _catalog_lock:
         if _catalog_clearing:
             raise HTTPException(status_code=409, detail="The MyFlix cache is being cleared")
-        state = _catalog_state(channel_number, path, config)
+        state = _catalog_state(channel_number, path, config, defer_build=True)
         state["refresh_threads"] = threads
         if not state["refreshing"]:
             _start_catalog_refresh(channel_number, path, state)
@@ -679,7 +716,9 @@ def _clear_myflix_caches():
         _catalog_clearing = True
         for state in _catalog_states.values():
             state["cancelled"].set()
-        jobs = [state["job"] for state in _catalog_states.values() if "job" in state]
+        for cancelled in _duration_jobs.values():
+            cancelled.set()
+        jobs = [state["job"] for state in _catalog_states.values() if "job" in state] + list(_duration_jobs)
     try:
         wait(jobs)
         if CATALOG_CACHE_DIR.is_symlink():
@@ -694,6 +733,7 @@ def _clear_myflix_caches():
     finally:
         with _catalog_lock:
             _catalog_states.clear()
+            _duration_jobs.clear()
             _catalog_clearing = False
 
 

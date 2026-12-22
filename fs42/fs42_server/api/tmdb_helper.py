@@ -4,6 +4,7 @@ TMDB (The Movie Database) API helper for fetching movie metadata.
 import requests
 import logging
 import json
+import re
 import os
 import tempfile
 import threading
@@ -12,6 +13,40 @@ from pathlib import Path
 from fs42.station_manager import StationManager
 
 logger = logging.getLogger("TMDB_Helper")
+
+def _title_words(title):
+    text = (title or "").casefold().replace("&", " and ")
+    return re.findall(r"[^\W_]+", text.replace("'", "").replace("’", ""))
+
+
+def _rename_match_differences(title, year, match):
+    source = _title_words(title)
+    candidate = _title_words(match.get("title"))
+    original = _title_words(match.get("original_title"))
+    if not source or not candidate:
+        return None
+
+    def similar(words):
+        if not words:
+            return False
+        if "".join(source) == "".join(words):
+            return True
+        ignored = {"a", "an", "the", "and", "of"}
+        left, right = set(source) - ignored, set(words) - ignored
+        shared = len(left & right)
+        return shared >= 2 and shared * 3 >= min(len(left), len(right)) * 2
+
+    if not similar(candidate) and not similar(original):
+        return None
+    candidate_year = (match.get("release_date") or "")[:4]
+    if year and candidate_year.isdigit() and abs(year - int(candidate_year)) > 2:
+        return None
+    differences = []
+    if source != candidate:
+        differences.append("Title differs")
+    if year and candidate_year != str(year):
+        differences.append(f"Year differs ({year} → {candidate_year})" if candidate_year.isdigit() else "TMDB year unavailable")
+    return differences
 
 # TMDB API configuration
 TMDB_BASE_URL = "https://api.themoviedb.org/3"
@@ -255,9 +290,13 @@ class TMDBHelper:
 
     def search_media(self, title: str, media_type: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Search TMDB for the best matching movie or television show."""
+        return next(iter(self.search_media_matches(title, media_type)), None)
+
+    def search_media_matches(self, title: str, media_type: Optional[str] = None, *,
+                             rename_review: bool = False) -> list[Dict[str, Any]]:
         if not self.is_configured():
             logger.warning("TMDB API key not configured, skipping media search")
-            return None
+            return []
 
         clean_title, year = self._parse_title_and_year(title)
         try:
@@ -279,7 +318,7 @@ class TMDBHelper:
                 if item.get("media_type") in {"movie", "tv"}
                 and (media_type is None or item.get("media_type") == media_type)
             ]
-            if year:
+            if year and not rename_review:
                 year_matches = [
                     item
                     for item in results
@@ -291,39 +330,33 @@ class TMDBHelper:
                 ]
                 if year_matches:
                     results = year_matches
-            if not results:
-                return None
-
-            match = results[0]
-            media_type = match["media_type"]
-            return {
-                "tmdb_id": match.get("id"),
-                "media_type": media_type,
-                "title": match.get("title") if media_type == "movie" else match.get("name"),
-                "original_title": (
-                    match.get("original_title")
-                    if media_type == "movie"
-                    else match.get("original_name")
-                ),
-                "overview": match.get("overview", ""),
-                "release_date": (
-                    match.get("release_date")
-                    if media_type == "movie"
-                    else match.get("first_air_date")
-                ),
-                "poster_url": (
-                    f"{TMDB_IMAGE_BASE_URL}{match.get('poster_path')}"
-                    if match.get("poster_path")
-                    else None
-                ),
-                "vote_average": match.get("vote_average"),
-            }
+            if rename_review:
+                review_results = []
+                for item in results:
+                    differences = _rename_match_differences(clean_title, year, item)
+                    if differences is not None:
+                        review_results.append({**item, "rename_differences": differences})
+                results = sorted(review_results, key=lambda item: len(item["rename_differences"]))
+            return [
+                {
+                    "tmdb_id": match.get("id"),
+                    "media_type": match["media_type"],
+                    "title": match.get("title") or match.get("name"),
+                    "original_title": match.get("original_title") or match.get("original_name"),
+                    "overview": match.get("overview", ""),
+                    "release_date": match.get("release_date") or match.get("first_air_date"),
+                    "poster_url": f"{TMDB_IMAGE_BASE_URL}{match['poster_path']}" if match.get("poster_path") else None,
+                    "vote_average": match.get("vote_average"),
+                    **({"rename_differences": match["rename_differences"]} if rename_review else {}),
+                }
+                for match in results
+            ]
         except requests.exceptions.RequestException as exc:
             logger.error("TMDB media search failed for '%s': %s", title, exc)
-            return None
+            return []
         except Exception as exc:
             logger.error("Unexpected TMDB media search error for '%s': %s", title, exc)
-            return None
+            return []
 
     def get_movie_details(self, tmdb_id: int) -> Optional[Dict[str, Any]]:
 

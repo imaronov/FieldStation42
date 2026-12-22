@@ -2001,6 +2001,7 @@
 			acceptCatalogRows(response);
 		}
 		if (response.refresh_error) throw new Error(response.refresh_error);
+		return response;
 	}
 
 	function resetCatalogConfirmation() {
@@ -2010,7 +2011,7 @@
 	}
 
 	function updateCatalogProgress(progress) {
-		const media = { metadata: 'movies', episodes: 'episodes', durations: 'durations' }[progress?.phase];
+		const media = { metadata: 'movies', episodes: 'episodes' }[progress?.phase];
 		if (media && progress.total > 0) {
 			catalogProgress.max = progress.total;
 			catalogProgress.value = progress.completed;
@@ -2047,8 +2048,10 @@
 				catalogRefreshPending = false;
 				catalogStatus.textContent = 'Cache cleared. Select Refresh Catalog to reload missing data.';
 			} else {
-				await waitForCatalogRefresh(response, updateCatalogProgress);
-				catalogStatus.textContent = 'Catalog refreshed. Metadata and durations are cached.';
+				const result = await waitForCatalogRefresh(response, updateCatalogProgress);
+				catalogStatus.textContent = result?.caching_durations
+					? 'Catalog refreshed. Missing durations are being cached in the background.'
+					: 'Catalog refreshed.';
 			}
 		} catch (error) {
 			catalogStatus.textContent = error.detail || error.message || 'Could not refresh the catalog.';
