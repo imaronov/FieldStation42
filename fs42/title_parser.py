@@ -1,5 +1,7 @@
+import os
 import re
-from pathlib import Path
+
+from fs42.media_processor import MediaProcessor
 
 
 DEFAULT_UPPERCASE_WORDS = {
@@ -8,7 +10,7 @@ DEFAULT_UPPERCASE_WORDS = {
     "AI", "GI", "RIPD", "THX", "UHF", "SHIELD", "SEAL", "ALF",
     "RV", "POW", "MIA", "XXX", "DEBS", "PCU", "FUBAR", "TMNT",
     "RRR", "RBG", "JCVD", "WWE", "WWF", "BMX", "CHIPS", "MXC",
-    "SAS", "MI5", "CB4", "PK", "LOL", "BFG", "II", "PM"
+    "SAS", "MI5", "CB4", "PK", "LOL", "BFG", "II", "PM",
     "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
     "XIII", "XIV", "XV",
     "NFL", "MLB", "NBA", "NHL", "MLS", "NCAA", "WNBA", "PGA",
@@ -17,7 +19,7 @@ DEFAULT_UPPERCASE_WORDS = {
     "NBC", "CBS", "ABC", "PBS", "MTV", "VH1", "TBS", "TNT",
     "TLC", "HBO", "ESPN", "CNN", "CNBC", "MSNBC", "BBC", "ITV",
     "CBC", "QVC", "HSN", "WGN", "KTLA", "TCM", "IFC", "SYFY",
-    "AMC", "FX", "CW", "HLN", "WB", "MGM", "PG", "UPN",
+    "AMC", "FX", "CW", "HLN", "WB", "MGM", "PG", "UPN", "TNG", "DS9",
 }
 
 
@@ -35,8 +37,9 @@ class TitleParser:
 
         filename = in_str.strip()
 
-        # Remove file extension
-        filename = Path(filename).stem
+        root, ext = os.path.splitext(filename)
+        if ext.lower().lstrip(".") in MediaProcessor.supported_formats:
+            filename = root
 
         # Additions to (not replacements of) the default uppercase word set
         upper_words = DEFAULT_UPPERCASE_WORDS

@@ -55,9 +55,11 @@ class StationManager(object):
                     "date_time_format": "%Y-%m-%dT%H:%M:%S",
                     "db_path": "runtime/fs42_fluid.db",
                     "start_mpv": True,
+                    "headless": False,
                     "server_host": "0.0.0.0",
                     "server_port": 4242,
                     "title_patterns": [],
+                    "title_uppercase_words": [],
                     "video_seek_timeout": 10,
                     "follow_static_symlinks": False,
                     "custom_holidays": {},
@@ -152,6 +154,7 @@ class StationManager(object):
                     "status_socket",
                     "time_format",
                     "start_mpv",
+                    "headless",
                     "db_path",
                     "server_host",
                     "server_port",
@@ -210,6 +213,13 @@ class StationManager(object):
                     self.server_conf["title_patterns"] = custom_patterns
                     if custom_patterns:
                         _l.info(f"Loaded {len(custom_patterns)} custom title pattern(s)")
+
+                if "title_uppercase_words" in d:
+                    words = d["title_uppercase_words"]
+                    if isinstance(words, list) and all(isinstance(w, str) for w in words):
+                        self.server_conf["title_uppercase_words"] = words
+                    else:
+                        _l.error("title_uppercase_words must be a list of words - ignoring it")
 
                 if "day_parts" in d:
                     new_parts = {}
