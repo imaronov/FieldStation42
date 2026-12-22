@@ -149,6 +149,26 @@
       "maximum": 65535,
       "description": "Port for the web server. Bookmarks and the remote control use this port too."
     },
+    "live_tv": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional Live TV Web Viewer settings. Omit this section to keep Live TV disabled and preserve existing player behavior.",
+      "properties": {
+        "enabled": {"type": "boolean", "default": false, "description": "Opt in to the Live TV Web Viewer; independent of the physical MPV player."},
+        "allow_new_connections": {"type": "boolean", "default": true, "description": "Allow new browser viewing sessions while Live TV is enabled."},
+        "max_viewers": {"type": "integer", "minimum": 1, "default": 10, "description": "Maximum simultaneous viewer sessions."},
+        "max_concurrent_transcodes": {"type": "integer", "minimum": 0, "default": 3, "description": "Maximum simultaneous Live TV transcodes. Zero permits direct play and remuxing only."},
+        "max_resolution": {"type": "string", "enum": ["480p", "720p", "1080p", "1440p", "2160p", "original"], "default": "1080p", "description": "Maximum playback resolution; original means no resolution cap."},
+        "max_bitrate_kbps": {"type": "integer", "minimum": 1, "default": 8000, "description": "Maximum stream bitrate per viewer in kilobits per second."},
+        "max_total_bandwidth_kbps": {"type": "integer", "minimum": 1, "default": 80000, "description": "Aggregate Live TV delivery bandwidth limit in kilobits per second."},
+        "segment_cache_mb": {"type": "integer", "minimum": 1, "default": 512, "description": "Maximum size of the reusable streaming segment cache in megabytes."},
+        "session_timeout_seconds": {"type": "integer", "minimum": 1, "default": 60, "description": "Seconds without a viewer heartbeat before its session expires."},
+        "hardware_acceleration": {"type": "string", "enum": ["auto", "off"], "default": "auto", "description": "Automatically select a supported hardware encoder or disable hardware acceleration."},
+        "allow_remote_pairing": {"type": "boolean", "default": true, "description": "Allow viewer-specific QR remote pairing while Live TV is enabled."},
+        "pairing_token_ttl_seconds": {"type": "integer", "minimum": 15, "maximum": 600, "default": 120, "description": "Lifetime of a single-use remote pairing token, in seconds."},
+        "max_paired_remotes": {"type": "integer", "minimum": 1, "default": 4, "description": "Maximum number of paired remotes per viewing session."}
+      }
+    },
     "channel_socket": {
       "type": "string",
       "minLength": 1,

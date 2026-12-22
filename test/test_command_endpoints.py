@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from fs42.fs42_server.api import player, ppv
 from fs42.fs42_server.api.media import PROJECT_ROOT
+from fs42.player_ipc import PlayerCommandClient, PlayerCommandReceiver, PlayerUnavailable
 
 
 def _request(queue, body=None):
@@ -20,6 +21,36 @@ def _station_manager():
     manager = MagicMock()
     manager.return_value.station_by_channel.return_value = {"network_name": "PPV"}
     return manager
+
+
+def test_standalone_physical_commands_and_status(tmp_path):
+    channel_socket = tmp_path / "channel.socket"
+    client = PlayerCommandClient(channel_socket)
+    receiver = PlayerCommandReceiver(channel_socket)
+    request = _request(client)
+    assert asyncio.run(player.get_connected(request)) == {"queue_connected": False}
+    assert asyncio.run(player.physical_player_status(request))["status"] == "stopped"
+    with pytest.raises(PlayerUnavailable):
+        asyncio.run(player.player_channel("7", request))
+    assert not channel_socket.exists()
+    try:
+        receiver.start()
+        assert asyncio.run(player.get_connected(request)) == {"queue_connected": True}
+        asyncio.run(player.player_channel("7", request))
+        assert receiver.queue.get(timeout=1) == {"command": "direct", "channel": 7}
+        asyncio.run(player.show_guide(request))
+        assert receiver.queue.get(timeout=1) == {"command": "guide"}
+    finally:
+        receiver.close()
+    assert asyncio.run(player.get_connected(request)) == {"queue_connected": False}
+
+
+def test_bundled_channel_uses_legacy_socket(tmp_path):
+    channel_socket = tmp_path / "channel.socket"
+    with patch.object(player, "StationManager") as manager:
+        manager.return_value.server_conf = {"channel_socket": channel_socket}
+        asyncio.run(player.player_channel("up", _request(MagicMock())))
+    assert '"command": "up"' in channel_socket.read_text()
 
 
 CALLS = {

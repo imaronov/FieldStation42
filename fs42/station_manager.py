@@ -149,6 +149,7 @@ class StationManager(object):
 
         if d is not None:
             try:
+                self.server_conf["live_tv"] = self.station_io.resolve_live_tv_config(d.get("live_tv", {}))
                 to_check = [
                     "channel_socket",
                     "status_socket",
@@ -261,7 +262,10 @@ class StationManager(object):
                 raise StationConfigError(
                     f"Error loading main config overrides from {self.station_io.main_config_path}: {e}"
                 ) from e
-        # else: skip, no overrides (title_patterns already initialized to [] in __init__)
+        else:
+            # No config file is required. Keep Live TV opt-in even on older
+            # installations, and reset its effective settings on reload.
+            self.server_conf["live_tv"] = self.station_io.resolve_live_tv_config({})
 
     def load_json_stations(self):
         _l = logging.getLogger("STATIONMANAGER")

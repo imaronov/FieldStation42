@@ -9,6 +9,7 @@ import mimetypes
 from urllib.parse import urlparse
 from fs42.station_manager import StationManager
 from fs42.nfo_agent import NFOAgent
+from fs42.player_ipc import PlayerUnavailable
 from .tmdb_helper import get_tmdb_helper
 from .player import connected_command_queue, send_web_key
 from .media_browser import station_media_roots
@@ -329,6 +330,8 @@ async def play_file(channel_number: int, play_request: PlayFileRequest, request:
             message=f"Play command sent for: {os.path.basename(play_request.file_path)}"
         )
 
+    except PlayerUnavailable:
+        raise
     except Exception as e:
         logger.error(f"Error sending play command: {e}")
         raise HTTPException(

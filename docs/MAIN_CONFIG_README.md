@@ -5,6 +5,7 @@ This document describes the main configuration file (`confs/main_config.json`) w
 ## Table of Contents
 - [Overview](#overview)
 - [Configuration Options](#configuration-options)
+- [Live TV Web Viewer](#live-tv-web-viewer)
 - [Day Parts](#day-parts)
 - [Custom Holidays](#custom-holidays)
 - [Following Symlinks in Static Directories](#following-symlinks-in-static-directories)
@@ -52,6 +53,69 @@ The `confs/main_config.json` file is optional. If it doesn't exist, FieldStation
 | `custom_holidays` | object | `{}` | Named yearly dates to use in schedules and hints (see below) |
 | `follow_static_symlinks` | boolean | `false` | Serve symlinks that point outside the static directories (see below) |
 | `api_key` | string | none | Requires this key for the web console and API. Not set means no security (see [API_SECURITY.md](API_SECURITY.md)) |
+| `live_tv` | object | disabled | Optional Live TV Web Viewer configuration (see below) |
+
+## Live TV Web Viewer
+
+The optional `live_tv` object defines the settings for the planned Live TV Web Viewer service. Omitting it or using an empty object keeps Live TV disabled. Individual overrides are merged with the following built-in defaults; no migration of existing configurations is required. These values define the configuration contract only: playback, resource enforcement, pairing, and service startup are implemented in later tasks. Setting `enabled` does not install or start a systemd service.
+
+```json
+{
+  "live_tv": {
+    "enabled": false,
+    "allow_new_connections": true,
+    "max_viewers": 10,
+    "max_concurrent_transcodes": 3,
+    "max_resolution": "1080p",
+    "max_bitrate_kbps": 8000,
+    "max_total_bandwidth_kbps": 80000,
+    "segment_cache_mb": 512,
+    "session_timeout_seconds": 60,
+    "hardware_acceleration": "auto",
+    "allow_remote_pairing": true,
+    "pairing_token_ttl_seconds": 120,
+    "max_paired_remotes": 4
+  }
+}
+```
+
+| Setting | Valid values and purpose |
+|---------|--------------------------|
+| `enabled` | Boolean; opt in independently of `start_mpv`. |
+| `allow_new_connections` | Boolean; permit new viewer sessions. |
+| `max_viewers` | Positive integer; concurrent viewer limit. |
+| `max_concurrent_transcodes` | Nonnegative integer; `0` allows direct play and remuxing only. |
+| `max_resolution` | `480p`, `720p`, `1080p`, `1440p`, `2160p`, or `original` (no resolution cap). |
+| `max_bitrate_kbps` | Positive integer; per-viewer bitrate limit in kbps. |
+| `max_total_bandwidth_kbps` | Positive integer; aggregate Live TV bandwidth limit in kbps. |
+| `segment_cache_mb` | Positive integer; shared segment cache size in MB. |
+| `session_timeout_seconds` | Positive integer; viewer heartbeat expiry in seconds. |
+| `hardware_acceleration` | `auto` or `off`; encoder selection policy. |
+| `allow_remote_pairing` | Boolean; permit QR pairing to a viewer session. |
+| `pairing_token_ttl_seconds` | Integer from 15 to 600; lifetime of a single-use pairing token. |
+| `max_paired_remotes` | Positive integer; maximum paired remotes per viewer. |
+
+The limits are starting configuration values, not guarantees of hardware capacity. Invalid types, out-of-range values and unknown keys inside `live_tv` are rejected. Existing unrelated top-level settings retain their current validation behavior. The public web console still uses `server_host` and `server_port`; Live TV does not define a second public port. The [private backend foundation](LIVE_TV_SERVICE.md) can now be started manually for authenticated health checks; playback and service installation remain future tasks.
+
+### Headless schedule maintenance
+
+The independent console (`python station_42.py --server`) starts the existing
+background schedule worker when `schedule_agent` is explicitly configured or
+`live_tv.enabled` is true. No physical player, display, or first-play event is
+required. A configured `schedule_agent` keeps its existing extension amount and
+threshold. If Live TV is enabled without one, the worker extends scheduled
+channels by a day when less than a day remains, and uses the existing bounded
+catch-up routine on missing or expired schedules. Existing catalogs must be
+available; this does not automatically build media catalogs.
+
+The worker immediately checks coverage on standalone startup, then checks and
+prunes hourly. The independent physical player can still request missing
+schedules. An OS lock next to the configured database elects one periodic
+maintenance owner across the two processes; per-station build locks protect
+on-demand and manual builds. If the owner exits, the other worker takes over
+without waiting for the next hourly check. With Live TV disabled and no
+`schedule_agent` configuration, the standalone console remains maintenance-free
+as before. Restart the services after changing maintenance configuration.
 
 ## Day Parts
 

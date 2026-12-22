@@ -9,6 +9,7 @@ import platform
 from fs42.station_manager import StationManager
 from fs42.fs42_server.api.media import PROJECT_ROOT
 from fs42.subtitle_style import read_subtitle_style
+from fs42.player_ipc import PlayerCommandClient
 
 router = APIRouter(prefix="/player", tags=["player"])
 
@@ -188,7 +189,6 @@ async def _get_cpu_info():
     except Exception:
         return {"cpu": {"error": "unavailable"}}
 
-@router.get("/status")
 async def get_player_status():
     status_socket = StationManager().server_conf["status_socket"]
     if status_socket:
@@ -202,6 +202,15 @@ async def get_player_status():
         return {"error": "Status socket is not configured."}
 
 
+@router.get("/status")
+async def physical_player_status(request: Request):
+    command_queue = request.app.state.player_command_queue
+    if isinstance(command_queue, PlayerCommandClient) and not command_queue:
+        return {"status": "stopped", "channel_number": -1, "network_name": "",
+                "awaiting_pin": False, "pin_digits_entered": 0, "previous_channel_available": False}
+    return await get_player_status()
+
+
 @router.get("/status/queue_connected")
 async def get_connected(request: Request):
     command_queue = request.app.state.player_command_queue
@@ -211,7 +220,7 @@ async def get_connected(request: Request):
         return {"queue_connected": False}
 
 @router.get("/channels/{channel}")
-async def player_channel(channel: str):
+async def player_channel(channel: str, request: Request):
     command = {"command": "direct", "channel": -1}
     if channel.isnumeric():
         command["channel"] = int(channel)
@@ -221,6 +230,11 @@ async def player_channel(channel: str):
         command["command"] = "down"
     else:
         return {"error": "Invalid channel command. Use a number, 'up', or 'down'."}
+
+    command_queue = request.app.state.player_command_queue
+    if isinstance(command_queue, PlayerCommandClient):
+        command_queue.put(command)
+        return {"command": command}
 
     cs = StationManager().server_conf["channel_socket"]
     with open(cs, "w") as f:

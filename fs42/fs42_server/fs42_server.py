@@ -15,6 +15,8 @@ sys.path.append(cwd)
 sys.path.append(parent)
 
 from fs42.station_manager import StationManager, StationConfigError
+from fs42.player_ipc import PlayerCommandClient, PlayerUnavailable
+from fs42.live_schedule_agent import LiveScheduleAgent, schedule_agent_settings
 from .api import routers
 from . import auth
 
@@ -49,6 +51,11 @@ async def _lifespan(app):
 # Create FastAPI app
 fapi = FastAPI(title="FieldStation42 API", lifespan=_lifespan)
 fapi.middleware("http")(auth.auth_middleware)
+
+
+@fapi.exception_handler(PlayerUnavailable)
+async def _player_unavailable_handler(request: Request, exc: PlayerUnavailable):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 @fapi.exception_handler(StationConfigError)
@@ -172,8 +179,25 @@ def run_with_shutdown_queue(shutdown_queue, command_queue):
 
 
 def mount_fs42_api():
-    fapi.state.player_command_queue = None
-    _serve()
+    global player_command_queue, _shutdown_queue
+    _shutdown_queue = None
+    conf = StationManager().server_conf
+    player_command_queue = PlayerCommandClient(conf["channel_socket"])
+    fapi.state.player_command_queue = player_command_queue
+    agent = None
+    try:
+        settings = schedule_agent_settings(conf)
+        if settings is not None:
+            agent = LiveScheduleAgent(settings, db_path=conf["db_path"],
+                                      ensure_current=conf.get("live_tv", {}).get("enabled", False))
+            # A headless console never receives a physical first-play event.
+            agent.first_play()
+        fapi.state.schedule_agent = agent
+        _serve()
+    finally:
+        fapi.state.schedule_agent = None
+        if agent is not None:
+            agent.stop()
 
 
 # Method 1: Basic uvicorn.run()

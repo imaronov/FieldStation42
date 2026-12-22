@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 
 # station_manager has to be imported before station_io - see test_custom_holiday_names
-from fs42.station_manager import StationManager
+from fs42.station_manager import StationConfigError, StationManager
 from fs42.station_io import StationIO
 
 DOCS_EXAMPLE = {
@@ -136,3 +136,85 @@ def test_title_uppercase_words_that_are_not_a_list_are_ignored(caplog):
         manager = _load({"title_uppercase_words": "SNL"})
     assert manager.server_conf["title_uppercase_words"] == []
     assert "title_uppercase_words must be a list" in caplog.text
+
+
+LIVE_TV_DEFAULTS = {
+    "enabled": False,
+    "allow_new_connections": True,
+    "max_viewers": 10,
+    "max_concurrent_transcodes": 3,
+    "max_resolution": "1080p",
+    "max_bitrate_kbps": 8000,
+    "max_total_bandwidth_kbps": 80000,
+    "segment_cache_mb": 512,
+    "session_timeout_seconds": 60,
+    "hardware_acceleration": "auto",
+    "allow_remote_pairing": True,
+    "pairing_token_ttl_seconds": 120,
+    "max_paired_remotes": 4,
+}
+
+
+@pytest.mark.parametrize("conf", [None, {}, DOCS_EXAMPLE, {"live_tv": {}}])
+def test_live_tv_defaults_are_opt_in_for_existing_configs(conf):
+    manager = _load(conf)
+    assert manager.server_conf["live_tv"] == LIVE_TV_DEFAULTS
+    assert manager.server_conf["start_mpv"] is True
+    assert manager.server_conf["server_port"] == 4242
+
+
+def test_live_tv_partial_overrides_preserve_defaults_and_input():
+    overrides = {"enabled": True, "max_viewers": 5, "max_concurrent_transcodes": 0,
+                 "hardware_acceleration": "off", "allow_remote_pairing": False}
+    conf = {"live_tv": overrides, "server_port": 8282, "start_mpv": False}
+    assert StationIO().validate_main_config(conf) == (True, None)
+    assert StationIO().unknown_main_config_keys(conf) == []
+    manager = _load(conf)
+    assert manager.server_conf["live_tv"] == {**LIVE_TV_DEFAULTS, **overrides}
+    assert manager.server_conf["server_port"] == 8282
+    assert manager.server_conf["start_mpv"] is False
+    assert len(conf["live_tv"]) == 5
+
+
+def test_live_tv_resolution_returns_independent_settings():
+    io = StationIO()
+    settings = io.resolve_live_tv_config({})
+    assert io.validate_main_config({"live_tv": settings}) == (True, None)
+    settings["max_viewers"] = 999
+    assert io.resolve_live_tv_config({}) == LIVE_TV_DEFAULTS
+
+
+def test_live_tv_reload_resets_removed_overrides():
+    manager = _load({"live_tv": {"enabled": True, "max_viewers": 2}})
+    with patch.object(StationIO, "load_main_config", return_value={}):
+        with patch("fs42.station_io.glob.glob", return_value=[]):
+            manager.reload()
+    assert manager.server_conf["live_tv"] == LIVE_TV_DEFAULTS
+
+
+@pytest.mark.parametrize("settings,field", [
+    (None, "live_tv"),
+    ([], "live_tv"),
+    ({"enabled": 1}, "live_tv.enabled"),
+    ({"allow_new_connections": "yes"}, "live_tv.allow_new_connections"),
+    ({"max_viewers": 0}, "live_tv.max_viewers"),
+    ({"max_concurrent_transcodes": -1}, "live_tv.max_concurrent_transcodes"),
+    ({"max_resolution": "4k"}, "live_tv.max_resolution"),
+    ({"max_bitrate_kbps": 0}, "live_tv.max_bitrate_kbps"),
+    ({"max_total_bandwidth_kbps": 0}, "live_tv.max_total_bandwidth_kbps"),
+    ({"segment_cache_mb": -1}, "live_tv.segment_cache_mb"),
+    ({"session_timeout_seconds": 0}, "live_tv.session_timeout_seconds"),
+    ({"hardware_acceleration": "unknown"}, "live_tv.hardware_acceleration"),
+    ({"allow_remote_pairing": 1}, "live_tv.allow_remote_pairing"),
+    ({"pairing_token_ttl_seconds": 601}, "live_tv.pairing_token_ttl_seconds"),
+    ({"pairing_token_ttl_seconds": 14}, "live_tv.pairing_token_ttl_seconds"),
+    ({"max_paired_remotes": 0}, "live_tv.max_paired_remotes"),
+    ({"max_viewrs": 5}, "live_tv"),
+])
+def test_invalid_live_tv_settings_are_rejected_by_editor_and_loader(settings, field):
+    conf = {"live_tv": settings}
+    ok, message = StationIO().validate_main_config(conf)
+    assert not ok and field in message
+    with pytest.raises(StationConfigError) as error:
+        _load(conf)
+    assert field in str(error.value)

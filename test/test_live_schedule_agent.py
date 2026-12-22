@@ -10,6 +10,14 @@ Running
 """
 
 import unittest
+import datetime
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 from queue import Empty
 
 from fs42.live_schedule_agent import (
@@ -17,7 +25,10 @@ from fs42.live_schedule_agent import (
     FIRST_PLAY_FALLBACK,
     REQUEST_COOLDOWN,
     ScheduleAgentWorker,
+    LiveScheduleAgent,
+    schedule_agent_settings,
 )
+from fs42.schedule_maintenance_lock import ScheduleMaintenanceLock
 
 CONF = {"amount_to_add": "week", "trigger_add_at": "day"}
 
@@ -220,6 +231,121 @@ class RunLoopTests(unittest.TestCase):
 
         w.run(StopWhenIdle([("build", "A", w.clock()), ("build", "B", w.clock())]))
         self.assertEqual([("requested", "A"), ("requested", "B")], w.builds())
+
+
+class HeadlessTests(unittest.TestCase):
+    def test_live_tv_defaults_are_opt_in_and_explicit_settings_win(self):
+        self.assertIsNone(schedule_agent_settings({}))
+        self.assertIsNone(schedule_agent_settings({"live_tv": {"enabled": False}}))
+        self.assertEqual({"amount_to_add": "day", "trigger_add_at": "day"},
+                         schedule_agent_settings({"live_tv": {"enabled": True}}))
+        self.assertEqual(CONF, schedule_agent_settings({"schedule_agent": CONF,
+                                                       "live_tv": {"enabled": True}}))
+
+    def test_headless_first_play_activates_maintenance_immediately(self):
+        w = RecordingWorker()
+        w.handle_message(("first_play",))  # standalone console startup
+        w.run_until_idle()
+        self.assertEqual([("topup", name, "week") for name in "ABC"], w.builds())
+        w.clock.advance(CHECK_INTERVAL)
+        w.run_until_idle()
+        self.assertEqual(2, w.calls.count(("check",)))
+
+    def test_nonowner_handles_requests_without_duplicate_periodic_maintenance(self):
+        w = RecordingWorker()
+        w._maintenance_owner = False
+        w.handle_message(("first_play",))
+        w.request("A")
+        w.run_until_idle()
+        self.assertEqual([("requested", "A")], w.calls)
+        w._maintenance_owner = True
+        w.run_until_idle()
+        self.assertIn(("check",), w.calls)
+
+    def test_request_only_never_prunes_tops_up_or_acquires_lease(self):
+        w = RecordingWorker()
+        w._request_only = True
+        w._maintenance_owner = False
+        w._maintenance_lock = MagicMock()
+        w.refresh_stations = MagicMock()
+        w.clock.advance(FIRST_PLAY_FALLBACK + CHECK_INTERVAL)
+        w.handle_message(("first_play",))
+        w.request("A")
+        w.run(FakeQueue([("build", "B", w.clock())]), parent_alive=lambda: len(w.calls) < 2)
+        self.assertEqual([("requested", "A"), ("requested", "B")], w.calls)
+        w._maintenance_lock.acquire.assert_not_called()
+        self.assertEqual(2, w.refresh_stations.call_count)
+
+    def test_worker_takes_over_in_run_loop(self):
+        w = RecordingWorker(needing_topup=("A",))
+        w._maintenance_owner = False
+        w.refresh_stations = lambda: None
+
+        class Lease:
+            attempts = 0
+
+            def acquire(self):
+                self.attempts += 1
+                return self.attempts > 1
+
+        w._maintenance_lock = Lease()
+
+        class TakeoverQueue(FakeQueue):
+            def get(self, timeout=None):
+                if w._maintenance_owner:
+                    return ("stop",)
+                raise Empty
+
+        w.run(TakeoverQueue([("first_play",), ("build", "B", w.clock())]))
+        self.assertEqual([("requested", "B"), ("topup", "A", "week")], w.builds())
+
+    def test_maintenance_lock_excludes_and_recovers_after_process_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "schedule.db"
+            lock = ScheduleMaintenanceLock(db)
+            script = ("import sys; from fs42.schedule_maintenance_lock import ScheduleMaintenanceLock; "
+                      "lock=ScheduleMaintenanceLock(sys.argv[1]); print(lock.acquire(), flush=True); "
+                      "sys.stdin.read()")
+            with subprocess.Popen([sys.executable, "-u", "-c", script, str(db)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+                try:
+                    self.assertEqual("True", child.stdout.readline().strip())
+                    self.assertFalse(lock.acquire())
+                    other = ScheduleMaintenanceLock(Path(tmp) / "different.db")
+                    try:
+                        self.assertTrue(other.acquire())
+                    finally:
+                        other.close()
+                finally:
+                    child.kill()
+                    child.wait(timeout=5)
+            try:
+                self.assertTrue(lock.acquire())
+            finally:
+                lock.close()
+
+    def test_stale_schedule_catches_up_before_topup(self):
+        w = ScheduleAgentWorker(CONF, ensure_current=True)
+        stale = datetime.datetime.now() - datetime.timedelta(days=2)
+        current = datetime.datetime.now() + datetime.timedelta(hours=2)
+        extents = MagicMock(side_effect=[(None, stale), (None, current)])
+        builder = MagicMock()
+        w.build_until_now = MagicMock()
+        with patch.dict(sys.modules, {
+            "fs42.build_lock": SimpleNamespace(station_build_lock=lambda *a, **kw: nullcontext()),
+            "fs42.liquid_api": SimpleNamespace(LiquidAPI=SimpleNamespace(get_extents=extents)),
+            "fs42.liquid_schedule": SimpleNamespace(LiquidSchedule=builder),
+        }):
+            station = {"network_name": "A"}
+            w.build_amount(station, "week")
+            w.build_until_now.assert_called_once_with(station)
+            builder.return_value.add_amount.assert_called_once_with("week")
+
+    def test_spawned_agent_stops_without_display_or_player(self):
+        agent = LiveScheduleAgent()
+        self.assertTrue(agent._process.is_alive())
+        agent.stop()
+        self.assertEqual(0, agent._process.exitcode)
 
 
 if __name__ == "__main__":

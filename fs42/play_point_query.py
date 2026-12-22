@@ -46,7 +46,20 @@ class PlayPointQuery:
         if station_conf["network_type"] == "streaming":
             return build_stream_point(station_conf)
 
+        _, point = self.get_scheduled_play_point(network_name, when, station_conf)
+        return point
+
+    def get_scheduled_play_point(self, network_name, when, station_conf=None):
+        """Return the persisted block and its play point from one lookup.
+
+        Consumers needing program metadata as well as playback must not fetch
+        the block twice: a schedule rebuild could replace it between reads.
+        Preserve the existing scheduled-player lookup and gap exceptions.
+        Streaming stations use get_play_point's separate stream branch.
+        """
+        if station_conf is None:
+            station_conf = StationManager().station_by_name(network_name)
         block = self.get_programming_block(network_name, when)
         if block is None:
-            return None
-        return play_point_in_block(block, when, station_conf)
+            return None, None
+        return block, play_point_in_block(block, when, station_conf)

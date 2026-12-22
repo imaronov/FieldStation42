@@ -3,7 +3,8 @@ import logging
 import multiprocessing
 import signal
 import time
-from queue import Empty
+from queue import Empty, Full
+from fs42.schedule_maintenance_lock import ScheduleMaintenanceLock
 
 REQUEST_COOLDOWN = 10 * 60
 FIRST_PLAY_FALLBACK = 60
@@ -11,6 +12,7 @@ CHECK_INTERVAL = 60 * 60
 PRUNE_AGE = datetime.timedelta(hours=48)
 REQUESTED_MAX_DAYS = 3
 BUILD_LOCK_TIMEOUT = 15 * 60
+REQUEST_QUEUE_LIMIT = 64
 
 TRIGGER_DELTAS = {
     "day": datetime.timedelta(days=1),
@@ -19,21 +21,48 @@ TRIGGER_DELTAS = {
 }
 
 
-class LiveScheduleAgent:
-    """Player side handle for the schedule agent process. Every call is fire and forget."""
+def schedule_agent_settings(server_conf):
+    """Preserve explicit top-ups; enable daily coverage for opt-in Live TV."""
+    configured = server_conf.get("schedule_agent")
+    if configured:
+        return configured
+    if server_conf.get("live_tv", {}).get("enabled", False):
+        return {"amount_to_add": "day", "trigger_add_at": "day"}
+    return None
 
-    def __init__(self, schedule_agent_conf=None):
-        self._queue = multiprocessing.Queue()
+
+class LiveScheduleAgent:
+    """Handle for a schedule agent process, independent of MPV/display."""
+
+    def __init__(self, schedule_agent_conf=None, db_path=None, ensure_current=False,
+                 request_only=False):
+        # A fresh interpreter avoids inheriting the web/physical player's
+        # process-local StationManager caches and open descriptors.
+        ctx = multiprocessing.get_context("spawn")
+        self._request_only = request_only
+        self._queue = ctx.Queue(maxsize=REQUEST_QUEUE_LIMIT if request_only else 0)
         self._first_play_sent = False
-        self._process = multiprocessing.Process(
+        self._process = ctx.Process(
             target=run_schedule_agent,
-            args=(self._queue, schedule_agent_conf),
+            args=(self._queue, schedule_agent_conf, db_path, ensure_current, request_only),
             daemon=True,
         )
         self._process.start()
 
     def request_build(self, network_name):
-        self._queue.put(("build", network_name, time.monotonic()))
+        message = ("build", network_name, time.monotonic())
+        if self._request_only:
+            if not self.is_alive():
+                return False
+            try:
+                self._queue.put_nowait(message)
+            except Full:
+                return False
+            return True
+        self._queue.put(message)
+
+    def is_alive(self):
+        return self._process.is_alive()
 
     def first_play(self):
         if not self._first_play_sent:
@@ -41,18 +70,41 @@ class LiveScheduleAgent:
             self._queue.put(("first_play",))
 
     def stop(self):
-        self._queue.put(("stop",))
+        if self._process.is_alive():
+            try:
+                self._queue.put(("stop",), timeout=1)
+            except Full:
+                pass  # bounded shutdown below terminates a busy worker
+        self._process.join(timeout=5)
+        if self._process.is_alive():
+            self._process.terminate()
+            self._process.join(timeout=5)
+        if self._process.is_alive():
+            self._process.kill()
+            self._process.join()
+        # There may be unconsumed requests if a busy worker needed termination.
+        self._queue.cancel_join_thread()
+        self._queue.close()
 
 
-def run_schedule_agent(queue, schedule_agent_conf):
-    # the player owns shutdown - it terminates this process on exit
+def run_schedule_agent(queue, schedule_agent_conf, db_path=None, ensure_current=False,
+                       request_only=False):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    ScheduleAgentWorker(schedule_agent_conf).run(queue)
+    lease = ScheduleMaintenanceLock(db_path) if db_path and not request_only else None
+    parent = multiprocessing.parent_process()
+    try:
+        ScheduleAgentWorker(schedule_agent_conf, maintenance_lock=lease,
+                            ensure_current=ensure_current, request_only=request_only).run(
+            queue, parent_alive=parent.is_alive if parent else None)
+    finally:
+        if lease is not None:
+            lease.close()
 
 
 class ScheduleAgentWorker:
 
-    def __init__(self, schedule_agent_conf=None, clock=time.monotonic):
+    def __init__(self, schedule_agent_conf=None, clock=time.monotonic,
+                 maintenance_lock=None, ensure_current=False, request_only=False):
         self._l = logging.getLogger("ScheduleAgent")
         self._clock = clock
         self._topup_amount = None
@@ -70,16 +122,24 @@ class ScheduleAgentWorker:
         self._last_build = {}
         self._warned = set()
         self._stopped = False
+        self._maintenance_lock = maintenance_lock
+        self._request_only = request_only
+        self._maintenance_owner = maintenance_lock is None and not request_only
+        self._ensure_current = ensure_current
 
-    def run(self, queue):
+    def run(self, queue, parent_alive=None):
         if self._topup_amount:
             self._l.info(f"Schedule agent started - top-ups add a {self._topup_amount} when a schedule is within a {self._trigger_at} of ending")
         else:
             self._l.info("Schedule agent started - top-ups not configured, schedules are only built when a channel runs out")
-        while not self._stopped:
+        while not self._stopped and (parent_alive is None or parent_alive()):
             self._drain(queue)
             if self._stopped:
                 break
+            if (not self._request_only and not self._maintenance_owner
+                    and self._maintenance_lock.acquire()):
+                self._maintenance_owner = True
+                self._l.info("Acquired periodic schedule maintenance ownership")
             if self.has_work():
                 self.step()
             else:
@@ -90,9 +150,15 @@ class ScheduleAgentWorker:
         self._l.info("Schedule agent stopped")
 
     def _drain(self, queue):
-        while True:
+        # In the request-only backend, process a bounded batch rather than
+        # letting continuous submissions starve builds. Keep pending jobs
+        # bounded as well; the resolver will retry if coverage remains absent.
+        drained = 0
+        while not self._request_only or (
+                drained < REQUEST_QUEUE_LIMIT and len(self._requested) < REQUEST_QUEUE_LIMIT):
             try:
                 self.handle_message(queue.get_nowait())
+                drained += 1
             except Empty:
                 return
 
@@ -127,7 +193,7 @@ class ScheduleAgentWorker:
         return self._first_play or self._clock() - self._started >= FIRST_PLAY_FALLBACK
 
     def _check_due(self):
-        if not self._topups_unlocked():
+        if not self._maintenance_owner or not self._topups_unlocked():
             return False
         return self._last_check is None or self._clock() - self._last_check >= CHECK_INTERVAL
 
@@ -141,16 +207,38 @@ class ScheduleAgentWorker:
             self._build_topup(self._topups.pop(0))
         elif self._check_due():
             self._last_check = self._clock()
-            self.prune()
-            if self._topup_amount:
-                self._topups = self.stations_needing_topup()
+            try:
+                self.refresh_stations()
+                self.prune()
+                if self._topup_amount:
+                    self._topups = self.stations_needing_topup()
+            except Exception:
+                self._l.exception("Schedule maintenance check failed; will retry")
+
+    def refresh_stations(self):
+        # Real workers refresh persisted station settings before periodic scans.
+        if self._maintenance_lock is not None or self._request_only:
+            from fs42.station_manager import StationManager
+            # Keep the main configuration (especially db_path and its lease)
+            # fixed until restart, but pick up station additions/edits.
+            StationManager().load_json_stations()
 
     def _build_requested(self, network_name):
-        station = self.lookup_station(network_name)
+        if self._request_only:
+            try:
+                self.refresh_stations()
+                station = self.lookup_station(network_name)
+            except Exception:
+                self._l.error("Unable to refresh station settings for schedule request")
+                self._last_build[network_name] = self._clock()
+                return
+        else:
+            station = self.lookup_station(network_name)
         if not station or not station.get("_has_schedule", False):
             return
-        self.prune()
-        self._l.info(f"Building schedule for {network_name} - requested by the player")
+        if self._maintenance_owner:
+            self.prune()
+        self._l.info(f"Building schedule for {network_name} - requested by playback")
         try:
             self.build_until_now(station)
             self._l.info(f"Finished building schedule for {network_name}")
@@ -198,6 +286,11 @@ class ScheduleAgentWorker:
 
         with station_build_lock(station["network_name"], timeout=BUILD_LOCK_TIMEOUT):
             (_, end) = LiquidAPI.get_extents(station)
+            if self._ensure_current and (end is None or end <= datetime.datetime.now()):
+                # A long outage may leave an expired schedule. Reuse the
+                # bounded catch-up routine before applying normal top-ups.
+                self.build_until_now(station)
+                (_, end) = LiquidAPI.get_extents(station)
             if end is not None and end >= datetime.datetime.now() + self._trigger_delta:
                 self._l.info(f"{station['network_name']} was topped up by another build while we waited")
                 return

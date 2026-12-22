@@ -8,6 +8,7 @@ from fs42.liquid_manager import LiquidManager
 from fs42.liquid_schedule import LiquidSchedule
 from fs42.catalog import ShowCatalog
 from fs42.build_lock import station_build_lock
+from fs42.player_ipc import PlayerCommandClient
 
 router = APIRouter(prefix="/build", tags=["build"])
 
@@ -60,7 +61,7 @@ async def rebuild_catalog(network_name: str, request: Request):
                 rebuild_tasks[task_id]["log"] += "Catalog rebuild complete.\n"
                 rebuild_tasks[task_id]["log"] += "Reloading data and state.\n"
                 command_queue = request.app.state.player_command_queue
-                if command_queue:
+                if not isinstance(command_queue, PlayerCommandClient) and command_queue:
                     command_queue.put({"command": "reload_data"})
                 #else:
                 LiquidManager().reload_schedules()
@@ -112,7 +113,7 @@ async def add_time_to_schedule(amount: str, network_name: str, request: Request)
                 add_time_tasks[task_id]["log"] += "Add time to schedule complete.\n"
                 add_time_tasks[task_id]["log"] += "Reloading data and state.\n"
                 command_queue = request.app.state.player_command_queue
-                if command_queue:
+                if not isinstance(command_queue, PlayerCommandClient) and command_queue:
                     command_queue.put({"command": "reload_data"})
 
                 LiquidManager().reload_schedules()
@@ -162,7 +163,7 @@ async def rebuild_schedule(network_name: str, request: Request):
                 rebuild_tasks[task_id]["log"] += "Schedule rebuild complete.\n"
                 rebuild_tasks[task_id]["log"] += "Reloading data and state.\n"
                 command_queue = request.app.state.player_command_queue
-                if command_queue:
+                if not isinstance(command_queue, PlayerCommandClient) and command_queue:
                     command_queue.put({"command": "reload_data"})
                 else:
                     LiquidManager().reload_schedules()

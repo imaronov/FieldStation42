@@ -23,8 +23,9 @@ from fs42.reception import (
     short_change_effect,
     none_change_effect,
 )
-from fs42.live_schedule_agent import LiveScheduleAgent
+from fs42.live_schedule_agent import LiveScheduleAgent, schedule_agent_settings
 from fs42.command_executor import execute_command
+from fs42.player_ipc import PlayerCommandReceiver
 
 logging.basicConfig(
     format="%(asctime)s %(levelname)s:%(name)s:%(message)s", level=logging.INFO
@@ -90,7 +91,7 @@ def input_check():
                 case "reload_data":
                     # the player reads schedules straight from the database, so there is nothing to reload
                     pass
-                case "previous":
+                case "previous" | "direct" | "up" | "down":
                     return PlayerOutcome(PlayerState.CHANNEL_CHANGE, json.dumps(q_message))
                 case "guide":
                     try:
@@ -158,7 +159,8 @@ def wait_for_input(seconds):
     return None
 
 
-def main_loop(transition_fn, shutdown_queue=None, api_proc=None):
+def main_loop(transition_fn, shutdown_queue=None, api_proc=None, command_receiver=None):
+    global api_commands_queue
     manager = StationManager()
     reception = ReceptionStatus()
     logger = logging.getLogger("MainLoop")
@@ -200,7 +202,11 @@ def main_loop(transition_fn, shutdown_queue=None, api_proc=None):
         logger.warning("Saved channel index %d is out of range, resetting to 0", channel_index)
         channel_index = 0
 
-    schedule_agent = LiveScheduleAgent(manager.server_conf.get("schedule_agent"))
+    schedule_agent = LiveScheduleAgent(
+        schedule_agent_settings(manager.server_conf),
+        db_path=manager.server_conf["db_path"],
+        ensure_current=manager.server_conf.get("live_tv", {}).get("enabled", False),
+    )
 
     player = StationPlayer(manager.stations[channel_index], input_check)
     player.on_play_point = schedule_agent.first_play
@@ -211,6 +217,7 @@ def main_loop(transition_fn, shutdown_queue=None, api_proc=None):
 
     def signal_handler(sig, frame):
         logger.critical("Received sig-int signal, attempting to exit gracefully...")
+        schedule_agent.stop()
         player.shutdown()
 
         update_status_socket("stopped", "", -1)
@@ -224,6 +231,10 @@ def main_loop(transition_fn, shutdown_queue=None, api_proc=None):
 
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
+
+    if command_receiver is not None:
+        command_receiver.start()
+        api_commands_queue = command_receiver.queue
 
     channel_conf = manager.stations[channel_index]
 
@@ -485,7 +496,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--no_server",
         action="store_true",
-        help="Do not start the web API server process.",
+        help="Do not start the web API server process; accept commands from a standalone console.",
     )
     args = parser.parse_args()
 
@@ -526,12 +537,18 @@ if __name__ == "__main__":
         api_commands_queue = None
         api_proc = None
 
+    command_receiver = None
     try:
-        main_loop(trans_fn, shutdown_queue=shutdown_queue, api_proc=api_proc)
+        if args.no_server:
+            command_receiver = PlayerCommandReceiver(StationManager().server_conf["channel_socket"])
+        main_loop(trans_fn, shutdown_queue=shutdown_queue, api_proc=api_proc,
+                  command_receiver=command_receiver)
     except StationConfigError as e:
         logging.getLogger("FieldPlayer").error(str(e))
         raise SystemExit(-1)
     finally:
+        if command_receiver is not None:
+            command_receiver.close()
         if shutdown_queue is not None:
             shutdown_queue.put("shutdown")
         if api_proc is not None:

@@ -416,6 +416,25 @@ class StationIO:
         with open(MAIN_CONFIG_SCHEMA_PATH) as f:
             return json.load(f)
 
+    def resolve_live_tv_config(self, settings):
+        """Validate explicit Live TV overrides and return fresh effective settings.
+
+        The main schema owns the defaults so the runtime and configuration API
+        cannot drift. JSON Schema does not apply its default annotations.
+        """
+        import jsonschema
+
+        schema = self.load_main_config_schema()["properties"]["live_tv"]
+        errors = sorted(jsonschema.Draft7Validator(schema).iter_errors(settings),
+                        key=lambda e: [str(p) for p in e.path])
+        if errors:
+            error = errors[0]
+            path = ".".join(["live_tv", *(str(p) for p in error.path)])
+            raise ValueError(f"{path}: {error.message}")
+
+        defaults = {key: prop["default"] for key, prop in schema["properties"].items()}
+        return {**defaults, **settings}
+
     def unknown_main_config_keys(self, conf):
         import difflib
 
