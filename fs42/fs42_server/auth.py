@@ -44,6 +44,8 @@ PUBLIC_PATHS = {
     "/manage/shutdown",
 }
 PUBLIC_GET_PATHS = {
+    # The public physical remote loads this static, credential-free adapter.
+    "/static/remote_commands.js",
     "/",
     "/static/index.html",
     "/static/guide_frame.html",
@@ -51,6 +53,7 @@ PUBLIC_GET_PATHS = {
     "/summary",
     "/summary/",
     "/summary/channels",
+    "/summary/features",
     "/summary/schedules",
     "/player/status/queue_connected",
     "/schedules/all",
@@ -155,6 +158,12 @@ def clear_login_failures(request: Request):
 
 
 async def auth_middleware(request: Request, call_next):
+    # Scoped viewer requests authenticate at the narrowly allowlisted gateway,
+    # not with a global console credential. Admission still uses this middleware.
+    if request.url.path.startswith("/live-tv/v1/viewers/"):
+        from .live_tv_gateway import scoped_route
+        if scoped_route(request.url.path, request.method):
+            return await call_next(request)
     if not API_KEY_AUTH_ENABLED:
         return await call_next(request)
     key = StationManager().api_key()

@@ -57,7 +57,7 @@ The `confs/main_config.json` file is optional. If it doesn't exist, FieldStation
 
 ## Live TV Web Viewer
 
-The optional `live_tv` object defines the settings for the planned Live TV Web Viewer service. Omitting it or using an empty object keeps Live TV disabled. Individual overrides are merged with the following built-in defaults; no migration of existing configurations is required. These values define the configuration contract only: playback, resource enforcement, pairing, and service startup are implemented in later tasks. Setting `enabled` does not install or start a systemd service.
+The optional `live_tv` object defines the settings for the Live TV Web Viewer service. Omitting it or using an empty object keeps Live TV disabled. Individual overrides are merged with the following built-in defaults; no migration of existing configurations is required. The private backend applies viewer admission, playback quality, bandwidth, cache and A/V transcode limits at startup (task 25). Pairing and managed service startup remain later tasks. Setting `enabled` does not install or start a systemd service.
 
 ```json
 {
@@ -84,18 +84,18 @@ The optional `live_tv` object defines the settings for the planned Live TV Web V
 | `enabled` | Boolean; opt in independently of `start_mpv`. |
 | `allow_new_connections` | Boolean; permit new viewer sessions. |
 | `max_viewers` | Positive integer; concurrent viewer limit. |
-| `max_concurrent_transcodes` | Nonnegative integer; `0` allows direct play and remuxing only. |
+| `max_concurrent_transcodes` | Nonnegative integer; shared concurrent progressive/HLS A/V encode limit. `0` allows direct play and remuxing only. |
 | `max_resolution` | `480p`, `720p`, `1080p`, `1440p`, `2160p`, or `original` (no resolution cap). |
-| `max_bitrate_kbps` | Positive integer; per-viewer bitrate limit in kbps. |
-| `max_total_bandwidth_kbps` | Positive integer; aggregate Live TV bandwidth limit in kbps. |
-| `segment_cache_mb` | Positive integer; shared segment cache size in MB. |
+| `max_bitrate_kbps` | Positive integer; per-viewer media-body bandwidth in kbps, also used as an encoding target. |
+| `max_total_bandwidth_kbps` | Positive integer; aggregate Live TV media-body bandwidth in kbps. |
+| `segment_cache_mb` | Positive integer; retained shared HLS segment cache size in MiB (1024² bytes). |
 | `session_timeout_seconds` | Positive integer; viewer heartbeat expiry in seconds. |
 | `hardware_acceleration` | `auto` or `off`; encoder selection policy. |
 | `allow_remote_pairing` | Boolean; permit QR pairing to a viewer session. |
 | `pairing_token_ttl_seconds` | Integer from 15 to 600; lifetime of a single-use pairing token. |
 | `max_paired_remotes` | Positive integer; maximum paired remotes per viewer. |
 
-The limits are starting configuration values, not guarantees of hardware capacity. Invalid types, out-of-range values and unknown keys inside `live_tv` are rejected. Existing unrelated top-level settings retain their current validation behavior. The public web console still uses `server_host` and `server_port`; Live TV does not define a second public port. The [private backend foundation](LIVE_TV_SERVICE.md) can now be started manually for authenticated health checks; playback and service installation remain future tasks.
+The limits are applied by the private backend at startup, not guarantees of hardware capacity. Restart the backend after changing limits until config reload is implemented. Media-byte limits have bounded bursts and exclude HTTP/TCP overhead. Invalid types, out-of-range values and unknown keys inside `live_tv` are rejected. Existing unrelated top-level settings retain their current validation behavior. The public web console still uses `server_host` and `server_port`; Live TV does not define a second public port. The [private backend](LIVE_TV_SERVICE.md) can now be started manually; public gateway, browser playback and managed service installation remain future tasks.
 
 ### Headless schedule maintenance
 

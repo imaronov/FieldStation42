@@ -17,13 +17,16 @@ def _single_header(scope, name):
     return values[0] if len(values) == 1 else None
 
 
-async def json_response(send, status, body, request_id):
+async def json_response(send, status, body, request_id, *, no_referrer=False, retry_after_ms=None):
     payload = json.dumps(body, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
     await send({"type": "http.response.start", "status": status,
                 "headers": [(b"content-type", b"application/json"),
                             (b"content-length", str(len(payload)).encode("ascii")),
                             (b"cache-control", b"no-store"),
-                            (b"x-fs42-request-id", request_id.encode("ascii"))]})
+                            (b"x-fs42-request-id", request_id.encode("ascii"))]
+                + ([(b"referrer-policy", b"no-referrer")] if no_referrer else [])
+                + ([(b"retry-after", str(max(1, (retry_after_ms + 999) // 1000)).encode("ascii"))]
+                   if retry_after_ms is not None else [])})
     await send({"type": "http.response.body", "body": payload})
 
 

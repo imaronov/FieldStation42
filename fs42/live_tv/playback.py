@@ -6,16 +6,17 @@ source references and must never be serialized directly to a browser.
 """
 
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import hmac
 import json
 import secrets
 import sqlite3
+import threading
 from typing import TYPE_CHECKING, Callable
 
 from .clock import ServerClock
-from .timeline import PlaybackTiming, TimelineError, resolve_timing
+from .timeline import PlaybackTiming, TimelineError, resolve_timing, _program_window
 
 if TYPE_CHECKING:
     from fs42.block_plan import BlockPlanEntry
@@ -28,6 +29,12 @@ if TYPE_CHECKING:
 # Process-local opaque revision; source paths never appear in the identifier.
 _REVISION_KEY = secrets.token_bytes(32)
 SCHEDULE_RETRY_MS = 1000
+GUIDE_HOURS = 3
+GUIDE_LIMIT = 12
+
+
+def program_title(title):
+    return title[:256] if isinstance(title, str) and title.strip() else "Untitled program"
 
 
 def _schedule_revision(station, block):
@@ -124,6 +131,27 @@ class ScheduleResolver:
         self._stations = stations
         self._clock = clock if clock is not None else ServerClock()
         self._request_build = request_build
+        self._init_lock = threading.Lock()
+
+    def _station_manager(self):
+        # StationManager is a lazily initialized shared configuration object.
+        # A second worker must not observe its partially populated indexes.
+        if self._stations is None:
+            with self._init_lock:
+                if self._stations is None:
+                    from fs42.station_manager import StationManager
+                    self._stations = StationManager()
+        return self._stations
+
+    def _play_query(self):
+        # LiquidIO opens a new SQLite connection per operation; serialize
+        # first-use schema setup, not independent channel lookups.
+        if self._query is None:
+            with self._init_lock:
+                if self._query is None:
+                    from fs42.play_point_query import PlayPointQuery
+                    self._query = PlayPointQuery()
+        return self._query
 
     def resolve_now(self, channel_number: int) -> ScheduledLookup:
         """Resolve live programming from one fresh server-clock sample.
@@ -230,6 +258,72 @@ class ScheduleResolver:
     def resolve(self, channel_number: int, when: datetime) -> ScheduledLookup:
         return self._lookup(channel_number, when, self._station(channel_number, when))
 
+    def viewer_channel_locked(self, channel_number: int) -> bool:
+        """Check the configured station and existing parental policy before media lookup."""
+        station = self._station(channel_number, self._clock.now().schedule_time)
+        pin = str(self._station_manager().server_conf.get("parental_controls_pin", ""))
+        return bool(len(pin) == 4 and pin.isdigit() and
+                    (station.get("parental_controls") or
+                     station.get("station_conf", {}).get("parental_controls")))
+
+    def viewer_channels(self):
+        """Visible, supported channel numbers for viewer channel up/down only."""
+        return sorted({station["channel_number"] for station in self._station_manager().stations
+                       if type(station.get("channel_number")) is int
+                       and station.get("network_type") in {"standard", "loop"}
+                       and station.get("_has_schedule", True)
+                       and not (station.get("hidden") or station.get("station_conf", {}).get("hidden"))})
+
+    def viewer_channel_list(self):
+        """Safe browser projection of the same visible tuning policy."""
+        result = []
+        for number in self.viewer_channels():
+            try:
+                station = self._station(number, self._clock.now().schedule_time)
+                locked = self.viewer_channel_locked(number)
+            except (ChannelNotFound, UnsupportedScheduleChannel):
+                continue
+            name = station["network_name"]
+            result.append({"channel_number": number, "network_name": name,
+                           "display_name": station.get("network_long_name") or name,
+                           "network_type": station["network_type"], "media_type": "video",
+                           "hidden": False, "locked": locked, "has_schedule": True,
+                           "availability": "locked" if locked else "available"})
+        return result
+
+    def viewer_program_guide(self, channels, reading):
+        """Read only visible, unlocked stations. Never resolve media or build schedules."""
+        result = []
+        start = reading.schedule_time
+        end = start + timedelta(hours=GUIDE_HOURS)
+        for channel in channels:
+            row = {"channel_number": channel["channel_number"], "current": None,
+                   "upcoming": [], "status": "locked" if channel["locked"] else "unavailable"}
+            if not channel["locked"]:
+                try:
+                    records = self._play_query().get_program_metadata(
+                        channel["network_name"], start, end, GUIDE_LIMIT)
+                    for title, kind, raw_start, raw_end in records:
+                        left, right = datetime.fromisoformat(raw_start), datetime.fromisoformat(raw_end)
+                        if not left < right or right <= start or left >= end:
+                            continue
+                        off_air = kind == "LiquidOffAirBlock" or (kind == "LiquidWebBlock" and title == "Offair")
+                        program = {"title": "Off air" if off_air else program_title(title),
+                                   "start_local": left.isoformat(timespec="minutes"),
+                                   "end_local": right.isoformat(timespec="minutes")}
+                        if left <= start < right:
+                            first, last = _program_window(self._clock, reading, left, right)
+                            row["current"] = dict(program, program_start_ms=first, program_end_ms=last)
+                        elif start < left:
+                            row["upcoming"].append(program)
+                    row["status"] = "available" if row["current"] or row["upcoming"] else "unavailable"
+                except Exception:
+                    # Discovery must still work when the optional metadata reader
+                    # cannot initialize, or a persisted row is malformed.
+                    row.update(current=None, upcoming=[], status="unavailable")
+            result.append(row)
+        return result
+
     def _station(self, channel_number: int, when: datetime):
         # Explicit-time lookup is for internal queries and tests only. Live
         # requests must use resolve_now; silently stripping a timezone here
@@ -239,10 +333,7 @@ class ScheduleResolver:
         if not isinstance(when, datetime) or when.tzinfo is not None:
             raise ValueError("Schedule lookup requires a naive server-local datetime.")
 
-        if self._stations is None:
-            from fs42.station_manager import StationManager
-            self._stations = StationManager()
-        station = self._stations.station_by_channel(channel_number)
+        station = self._station_manager().station_by_channel(channel_number)
         if station is None:
             raise ChannelNotFound("Unknown configured channel.")
         network_type = station["network_type"]
@@ -252,11 +343,8 @@ class ScheduleResolver:
         return station
 
     def _lookup(self, channel_number, when, station):
-        if self._query is None:
-            from fs42.play_point_query import PlayPointQuery
-            self._query = PlayPointQuery()
         # Both objects are from the same block read, even if a schedule is
         # concurrently rebuilt. Preserve existing ScheduleNotFound,
         # ScheduleBeforeStart and SchedulePastEnd for explicit-time queries.
-        block, point = self._query.get_scheduled_play_point(station["network_name"], when, station)
+        block, point = self._play_query().get_scheduled_play_point(station["network_name"], when, station)
         return ScheduledLookup(channel_number, station["network_name"], station["network_type"], when, block, point)

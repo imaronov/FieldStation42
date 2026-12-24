@@ -1,12 +1,20 @@
 from datetime import date
 
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from fs42.station_manager import StationManager
 from fs42.catalog_api import CatalogAPI
 from fs42.liquid_manager import LiquidManager
 from fs42.schedule_hint import CustomHolidayHint
 
 router = APIRouter(prefix="/summary", tags=["summary"])
+
+@router.get("/features")
+def get_console_features():
+    # Home is public even when console authentication is enabled. Expose only
+    # the navigation flag, never the Live TV configuration or credentials.
+    enabled = StationManager().server_conf.get("live_tv", {}).get("enabled", False) is True
+    return JSONResponse({"live_tv_enabled": enabled}, headers={"Cache-Control": "no-store"})
 
 @router.get("/")
 async def get_summary():

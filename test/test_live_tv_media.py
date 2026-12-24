@@ -1,6 +1,7 @@
 """Private media route, authorization, byte ranges and source lifetime."""
 
 import asyncio
+import json
 from dataclasses import replace
 import importlib.util
 import http.client
@@ -70,16 +71,433 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
                             *(([(b"x-fs42-session-token", token)] if token is not None else [])),
                             *extra], **overrides}
 
-    async def request(self, scope=None, app=None, on_send=None):
+    async def request(self, scope=None, app=None, on_send=None, body=b""):
         msgs = []
         queue = asyncio.Queue()
-        queue.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+        queue.put_nowait({"type": "http.request", "body": body, "more_body": False})
         async def send(message):
             msgs.append(message)
             if on_send:
                 on_send(message, queue)
         await (app or self.app)(scope or self.scope(), queue.get, send)
         return msgs[0]["status"], dict(msgs[0]["headers"]), b"".join(m.get("body", b"") for m in msgs[1:])
+
+    def hls_setup(self):
+        from fs42.live_tv.probe import MediaProbeCache
+        from fs42.live_tv.hls import HLSStore
+        from test.test_live_tv_rendition import metadata
+        from test.test_live_tv_hls import ts_data
+        self.delivery._probe_cache = MediaProbeCache(runner=Mock(return_value=metadata()))
+        runner = Mock(return_value=ts_data())
+        self.delivery._hls = HLSStore(runner=runner)
+        return runner
+
+    def recovery_setup(self):
+        from fs42.live_tv.recovery import MediaRecoveryGate
+        self.mono = 0
+        self.delivery._recovery_gate = MediaRecoveryGate(clock=lambda: self.mono)
+        return self.hls_setup()
+
+    async def recovery_request(self, reason="buffering", delivery="hls", revision=1, **scope):
+        path = "/internal/v1/viewers/viewerA/recovery"
+        body = json.dumps({"reason": reason, "delivery": delivery, "playback_revision": revision}).encode()
+        status, _, raw = await self.request(self.scope("POST", path=path, **scope), body=body)
+        return status, json.loads(raw)
+
+    async def test_recovery_program_metadata_uses_validated_selection(self):
+        from fs42.live_tv.rendition import DeliveryReference
+        # Exercise real selection/revision checks while substituting only
+        # media preparation (no FFmpeg executable or decoder is necessary).
+        prepared = DeliveryReference(self.ref.media_id, self.ref.media_url,
+                                     self.ref.valid_until_ms, "direct", "video/mp4",
+                                     15000, 80000, NOW - 5000, 5000)
+        with patch.object(self.delivery, 'prepare', return_value=prepared):
+            status, result = await self.recovery_request(reason="retry", delivery="progressive")
+        self.assertEqual(200, status)
+        self.assertEqual({"title": "Test", "schedule_revision": self.revision,
+                          "program_start_ms": self.timing.program_start_ms,
+                          "program_end_ms": self.timing.program_end_ms}, result["program"])
+        self.assertNotIn(str(self.path), json.dumps(result))
+
+    async def test_recovery_fresh_seek_cache_and_progressive_fallback(self):
+        from fs42.live_tv.rendition import RenditionStore
+        from test.test_live_tv_rendition import mp4_data
+        runner = self.recovery_setup()
+        status, result = await self.recovery_request()
+        self.assertEqual((200, "playing", 5000), (status, result["status"], result["plan"]["seek_ms"]))
+        self.assertEqual({"title": "Test", "schedule_revision": self.revision,
+                          "program_start_ms": self.timing.program_start_ms,
+                          "program_end_ms": self.timing.program_end_ms}, result["program"])
+        first = result["plan"]
+        async def first_segment(plan):
+            url = plan["media_url"].replace("/live-tv/v1", "/internal/v1")
+            response = await self.request(self.scope(path=url))
+            rel = next(x for x in response[2].decode().splitlines() if x.startswith("segments/"))
+            return await self.request(self.scope(path=url.rsplit("/",1)[0]+"/"+rel))
+        self.assertEqual(200, (await first_segment(first))[0])
+        self.assertEqual(429, (await self.recovery_request())[0])
+        self.mono = 2
+        self.now += 2000
+        self.media = replace(self.media, timing=replace(self.timing, live_offset_ms=7000))
+        status, result = await self.recovery_request(reason="stale_plan")
+        self.assertEqual((200, 7000, first["anchor_server_ms"]),
+                         (status, result["plan"]["seek_ms"], result["plan"]["anchor_server_ms"]))
+        self.assertNotEqual(first["media_url"], result["plan"]["media_url"])
+        self.assertEqual(200, (await first_segment(result["plan"]))[0])
+        self.assertEqual(1, runner.call_count)
+        self.mono = 5
+        self.delivery._renditions = RenditionStore(runner=Mock(return_value=mp4_data()))
+        status, result = await self.recovery_request(reason="media_error")
+        self.assertEqual((200, "progressive", "transcode", 7000, 1),
+                         (status, result["attempted_delivery"], result["plan"]["mode"],
+                          result["plan"]["seek_ms"], result["plan"]["audio_track"]))
+
+    async def test_recovery_schedule_and_render_failure(self):
+        from fs42.live_tv.probe import ProbeError
+        runner = self.recovery_setup()
+        self.media = None
+        self.status = "building_schedule"
+        status, result = await self.recovery_request()
+        self.assertEqual((200, "building_schedule", None), (status, result["status"], result["plan"]))
+        self.mono = 2
+        self.status = "off_air"
+        status, result = await self.recovery_request()
+        self.assertEqual((200, "off_air", None), (status, result["status"], result["plan"]))
+        self.mono = 5
+        self.status = "playing"
+        self.media = ScheduledMedia(str(self.path), 2, "feature", "video", False, "Test", False, self.timing)
+        self.delivery._probe_cache._runner = Mock(side_effect=ProbeError("probe_failed"))
+        status, result = await self.recovery_request()
+        self.assertEqual((200, "technical_difficulty", None), (status, result["status"], result["plan"]))
+        self.assertEqual(0, runner.call_count)
+        self.mono = 10
+        self.hls_setup()
+        status, result = await self.recovery_request(reason="retry")
+        self.assertEqual((200, "playing"), (status, result["status"]))
+
+    async def test_recovery_crosses_boundary_preserving_selected_tracks(self):
+        from fs42.live_tv.probe import MediaProbeCache
+        from fs42.live_tv.subtitles import SubtitleStore
+        from test.test_live_tv_rendition import metadata
+        self.recovery_setup()
+        self.contexts["viewerA"] = replace(self.contexts["viewerA"], quality="480p",
+                                           audio_track=4, subtitle_track=5)
+        meta = metadata(extra=[{"index": 4, "codec_type": "audio", "codec_name": "ac3"},
+                               {"index": 5, "codec_type": "subtitle", "codec_name": "subrip"}])
+        self.delivery._probe_cache = MediaProbeCache(runner=Mock(return_value=meta))
+        self.delivery._subtitles = SubtitleStore(runner=Mock(return_value=b"WEBVTT\n\n00:01.000 --> 00:20.000\nCaption\n"))
+        code, first = await self.recovery_request(reason="retry")
+        self.assertEqual(200, code)
+        self.assertEqual((4, 5, "480p"), (first["plan"]["audio_track"], first["plan"]["subtitle_track"],
+                                          first["plan"]["quality"]))
+        self.mono = 2
+        self.now = NOW + 62000
+        self.timing = PlaybackTiming(NOW + 60000, NOW + 90000, NOW + 60000, NOW + 90000,
+                                     0, 2000, NOW + 90000, 30000)
+        self.media = replace(self.media, timing=self.timing, entry_index=3, content_type="commercial")
+        self.revision = "schedule-2"
+        code, second = await self.recovery_request(reason="ended")
+        plan = second["plan"]
+        self.assertEqual((200, 2000, NOW + 60000, 0, 30000, 4, 5, "480p"),
+                         (code, plan["seek_ms"], plan["anchor_server_ms"], plan["source_start_ms"],
+                          plan["source_end_ms"], plan["audio_track"], plan["subtitle_track"], plan["quality"]))
+        old_url = first["plan"]["media_url"].replace("/live-tv/v1", "/internal/v1")
+        self.assertEqual(409, (await self.request(self.scope(path=old_url)))[0])
+        subtitle_url = plan["subtitle_url"].replace("/live-tv/v1", "/internal/v1")
+        self.assertEqual(200, (await self.request(self.scope(path=subtitle_url)))[0])
+
+    async def test_recovery_retries_failed_hls_segment_without_caching_failure(self):
+        from fs42.live_tv.rendition import RenditionError
+        from test.test_live_tv_hls import ts_data
+        runner = self.recovery_setup()
+        runner.side_effect = [RenditionError("render_failed"), ts_data()]
+        async def segment(plan):
+            url = plan["media_url"].replace("/live-tv/v1", "/internal/v1")
+            response = await self.request(self.scope(path=url))
+            rel = next(x for x in response[2].decode().splitlines() if x.startswith("segments/"))
+            return await self.request(self.scope(path=url.rsplit("/",1)[0]+"/"+rel))
+        _, first = await self.recovery_request(reason="retry")
+        self.assertEqual(503, (await segment(first["plan"]))[0])
+        self.mono = 2
+        _, second = await self.recovery_request(reason="stale_plan")
+        self.assertEqual(200, (await segment(second["plan"]))[0])
+        self.assertEqual(2, runner.call_count)
+        self.assertEqual(200, (await segment(second["plan"]))[0])
+        self.assertEqual(2, runner.call_count)
+
+    async def test_recovery_disconnect_cancels_and_releases_permit(self):
+        import threading
+        from fs42.live_tv.probe import MediaProbeCache
+        from test.test_live_tv_rendition import metadata
+        self.recovery_setup()
+        entered, release = threading.Event(), threading.Event()
+        def probe(*args):
+            entered.set()
+            release.wait(3)
+            return metadata()
+        self.delivery._probe_cache = MediaProbeCache(runner=probe)
+        queue = asyncio.Queue()
+        queue.put_nowait({"type":"http.request", "body":b'{"reason":"retry","delivery":"hls","playback_revision":1}'})
+        sent = []
+        async def send(message):
+            sent.append(message)
+        job = asyncio.create_task(self.app(self.scope("POST", path="/internal/v1/viewers/viewerA/recovery"),
+                                          queue.get, send))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+            queue.put_nowait({"type": "http.disconnect"})
+            await asyncio.sleep(.05)
+        finally:
+            release.set()
+        await asyncio.wait_for(job, 5)
+        self.assertEqual([], sent)
+        self.mono = 2
+        status, result = await self.recovery_request(reason="retry")
+        self.assertEqual((200, "playing"), (status, result["status"]))
+
+    async def test_recovery_access_and_revision_change(self):
+        self.recovery_setup()
+        self.assertEqual(401, (await self.recovery_request(token=b"bad"))[0])
+        self.assertEqual(403, (await self.recovery_request(actor=b"remote"))[0])
+        self.assertEqual(409, (await self.recovery_request(revision=0))[0])
+        self.assertEqual(400, (await self.recovery_request(reason="/private/path"))[0])
+        path = "/internal/v1/viewers/viewerA/recovery"
+        for raw in (b"null", b"{", b"x"*513, b'{"position_ms":1}'):
+            self.assertEqual(400, (await self.request(self.scope("POST", path=path), body=raw))[0])
+        original = self.delivery._probe_cache._runner
+        def change(*args):
+            self.contexts["viewerA"] = replace(self.contexts["viewerA"], playback_revision=2)
+            return original(*args)
+        self.delivery._probe_cache._runner = change
+        self.assertEqual(409, (await self.recovery_request())[0])
+
+    async def test_tracks_authorized_sidecar_and_shared_hls(self):
+        from fs42.live_tv.probe import MediaProbeCache
+        from fs42.live_tv.subtitles import SubtitleStore
+        from fs42.live_tv.rendition import RenditionStore
+        from test.test_live_tv_rendition import metadata, mp4_data
+        runner = self.hls_setup()
+        meta = metadata(extra=[
+            {"index": 4, "codec_type": "audio", "codec_name": "ac3", "tags": {"language": "spa"}},
+            {"index": 5, "codec_type": "subtitle", "codec_name": "subrip",
+             "tags": {"language": "ENG"}, "disposition": {"forced": 1}},
+            {"index": 6, "codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle"},
+        ])
+        self.delivery._probe_cache = MediaProbeCache(runner=Mock(return_value=meta))
+        sub = Mock(return_value=b"WEBVTT\n\n00:14.000 --> 00:17.000\n<i>Hello</i>\n\n01:19.000 --> 01:22.000\nEnd\n")
+        self.delivery._subtitles = SubtitleStore(runner=sub)
+        self.delivery._renditions = RenditionStore(runner=Mock(return_value=mp4_data()))
+        tracks = self.delivery.tracks("viewerA", b"token-A", self.ref.media_id)
+        self.assertEqual([(1, True), (4, True), (5, True), (6, False)],
+                         [(t.index, t.selectable) for t in tracks])
+        self.assertEqual(("eng", True), (tracks[2].language, tracks[2].forced))
+        with self.assertRaises(MediaError):
+            self.delivery.tracks("viewerA", b"bad", self.ref.media_id)
+
+        def prepare(audio, subtitle, hls=True):
+            self.contexts["viewerA"] = replace(self.contexts["viewerA"], audio_track=audio, subtitle_track=subtitle)
+            raw = self.delivery.issue("viewerA", b"token-A")
+            method = self.delivery.prepare_hls if hls else self.delivery.prepare
+            return method("viewerA", b"token-A", raw.media_id)
+
+        async def segment(ref):
+            url = ref.media_url.replace("/live-tv/v1", "/internal/v1")
+            playlist = await self.request(self.scope(path=url))
+            self.assertEqual(200, playlist[0])
+            rel = next(x for x in playlist[2].decode().splitlines() if x.startswith("segments/"))
+            return await self.request(self.scope(path=url.rsplit("/", 1)[0]+"/"+rel))
+
+        first = prepare(4, 5)
+        self.assertEqual((4, 5, 5000), (first.audio_track, first.subtitle_track, first.seek_ms))
+        self.assertEqual(5, sub.call_args.args[2])
+        self.assertEqual(200, (await segment(first))[0])
+        self.assertEqual(4, runner.call_args.args[2].audio_index)
+        url = first.subtitle_url.replace("/live-tv/v1", "/internal/v1")
+        status, headers, body = await self.request(self.scope(path=url))
+        self.assertEqual(200, status)
+        self.assertEqual(b"text/vtt; charset=utf-8", headers[b"content-type"])
+        self.assertEqual(b"private, no-store", headers[b"cache-control"])
+        self.assertIn(b"00:00:00.000 --> 00:00:02.000\nHello", body)
+        self.assertIn(b"00:01:04.000 --> 00:01:05.000\nEnd", body)
+        self.assertEqual((200, b""), (lambda r: (r[0], r[2]))(await self.request(self.scope("HEAD", path=url))))
+        self.assertEqual(206, (await self.request(self.scope(path=url, extra=[(b"range", b"bytes=0-5")])))[0])
+        self.assertEqual(304, (await self.request(self.scope(path=url, extra=[(b"if-none-match", headers[b"etag"])])))[0])
+        self.assertEqual(401, (await self.request(self.scope(path=url, token=b"bad")))[0])
+        self.assertEqual(409, (await self.request(self.scope(path=url.replace("viewerA", "viewerB"), token=b"token-B")))[0])
+        self.assertEqual(403, (await self.request(self.scope(path=url, actor=b"remote")))[0])
+        off = prepare(4, None)
+        self.assertIsNone(off.subtitle_url)
+        self.assertEqual(409, (await self.request(self.scope(path=url)))[0])
+        self.assertEqual(200, (await segment(off))[0])
+        self.assertEqual(1, runner.call_count)
+        other = prepare(1, None)
+        self.assertEqual(200, (await segment(other))[0])
+        self.assertEqual(2, runner.call_count)
+        progressive = prepare(4, 5, False)
+        self.assertEqual((4, 5, first.anchor_server_ms, first.seek_ms),
+                         (progressive.audio_track, progressive.subtitle_track,
+                          progressive.anchor_server_ms, progressive.seek_ms))
+        purl = progressive.subtitle_url.replace("/live-tv/v1", "/internal/v1")
+        self.assertEqual(200, (await self.request(self.scope(path=purl)))[0])
+        self.revision = "schedule-2"
+        self.assertEqual(409, (await self.request(self.scope(path=purl)))[0])
+        for audio, subtitle in [(5, None), (1, 6), (99, None), (1, 99)]:
+            with self.assertRaises(MediaError):
+                prepare(audio, subtitle)
+
+    async def test_quality_replan_preserves_live_seek_and_invalidates_old_urls(self):
+        runner = self.hls_setup()
+        self.contexts["viewerA"] = replace(self.contexts["viewerA"], quality="480p")
+        raw = self.delivery.issue("viewerA", b"token-A")
+        self.assertNotEqual(self.ref.media_id, raw.media_id)
+        first = self.delivery.prepare_hls("viewerA", b"token-A", raw.media_id)
+        self.assertEqual("480p", first.quality)
+        first_url = first.media_url.replace("/live-tv/v1", "/internal/v1")
+        first_list = await self.request(self.scope(path=first_url))
+        segment = next(s for s in first_list[2].decode().splitlines() if s.startswith("segments/"))
+        first_segment = first_url.rsplit("/", 1)[0] + "/" + segment
+        self.assertEqual(200, (await self.request(self.scope(path=first_segment)))[0])
+        self.assertEqual("480p", runner.call_args.args[2].quality.name)
+        self.contexts["viewerA"] = replace(self.contexts["viewerA"], quality="720p")
+        # A trusted change invalidates the old representation even if a future
+        # registry forgot to increment the playback revision.
+        self.assertEqual(409, (await self.request(self.scope(path=first_url)))[0])
+        self.assertEqual(409, (await self.request(self.scope(path=first_segment)))[0])
+        updated = self.delivery.issue("viewerA", b"token-A")
+        second = self.delivery.prepare_hls("viewerA", b"token-A", updated.media_id)
+        self.assertEqual(("720p", first.anchor_server_ms, first.seek_ms, first.source_end_ms),
+                         (second.quality, second.anchor_server_ms, second.seek_ms, second.source_end_ms))
+        second_url = second.media_url.replace("/live-tv/v1", "/internal/v1")
+        second_list = await self.request(self.scope(path=second_url))
+        segment = next(s for s in second_list[2].decode().splitlines() if s.startswith("segments/"))
+        self.assertEqual(200, (await self.request(self.scope(path=second_url.rsplit("/",1)[0]+"/"+segment)))[0])
+        self.assertEqual(2, runner.call_count)
+        self.assertEqual("720p", runner.call_args.args[2].quality.name)
+        self.contexts["viewerA"] = replace(self.contexts["viewerA"], audio_only=True)
+        updated = self.delivery.issue("viewerA", b"token-A")
+        audio = self.delivery.prepare_hls("viewerA", b"token-A", updated.media_id)
+        self.assertTrue(audio.audio_only)
+        plan = self.delivery._hls.plan("viewerA", audio.media_id, NOW)
+        self.assertIsNone(plan.video_index)
+        self.assertEqual(1, plan.audio_index)
+
+    async def test_progressive_quality_and_configured_cap(self):
+        from fs42.live_tv.rendition import RenditionStore
+        from test.test_live_tv_rendition import mp4_data
+        self.hls_setup()
+        runner = Mock(return_value=mp4_data())
+        self.delivery._renditions = RenditionStore(runner=runner)
+        self.delivery._max_resolution = "480p"
+        self.contexts["viewerA"] = replace(self.contexts["viewerA"], quality="2160p")
+        raw = self.delivery.issue("viewerA", b"token-A")
+        ref = self.delivery.prepare("viewerA", b"token-A", raw.media_id)
+        self.assertEqual(("480p", "transcode"), (ref.quality, ref.mode))
+        self.assertEqual(480, runner.call_args.args[2].quality.height)
+        self.contexts["viewerA"] = replace(self.contexts["viewerA"], quality="invalid")
+        with self.assertRaises(MediaError) as denied:
+            self.delivery.issue("viewerA", b"token-A")
+        self.assertEqual(401, denied.exception.status)
+
+    async def test_hls_playlist_segments_range_and_shared_viewers(self):
+        runner = self.hls_setup()
+        a = self.delivery.prepare_hls("viewerA", b"token-A", self.ref.media_id)
+        b_raw = self.delivery.issue("viewerB", b"token-B")
+        b = self.delivery.prepare_hls("viewerB", b"token-B", b_raw.media_id)
+        self.assertEqual((15000, 80000, NOW-5000, 5000),
+                         (a.source_start_ms, a.source_end_ms, a.anchor_server_ms, a.seek_ms))
+        a_url = a.media_url.replace("/live-tv/v1", "/internal/v1")
+        b_url = b.media_url.replace("/live-tv/v1", "/internal/v1")
+        a_list = await self.request(self.scope(path=a_url))
+        b_list = await self.request(self.scope(path=b_url, token=b"token-B"))
+        self.assertEqual(200, a_list[0])
+        self.assertEqual(b"application/vnd.apple.mpegurl", a_list[1][b"content-type"])
+        self.assertEqual(b"private, no-store", a_list[1][b"cache-control"])
+        self.assertIn(b"#EXTINF:5.000,", a_list[2])
+        self.assertEqual(0, runner.call_count)
+        def first_segment(result, url):
+            line = next(line for line in result[2].decode().splitlines() if line.startswith("segments/"))
+            return url.rsplit("/", 1)[0] + "/" + line
+        a_seg, b_seg = first_segment(a_list, a_url), first_segment(b_list, b_url)
+        a_data = await self.request(self.scope(path=a_seg, extra=[(b"range", b"bytes=1-2")]))
+        self.assertEqual((206, b"xx"), (a_data[0], a_data[2]))
+        self.assertEqual(b"video/mp2t", a_data[1][b"content-type"])
+        b_data = await self.request(self.scope(path=b_seg, token=b"token-B"))
+        self.assertEqual(200, b_data[0])
+        self.assertEqual(a_data[1][b"etag"], b_data[1][b"etag"])
+        self.assertEqual(1, runner.call_count)
+        head = await self.request(self.scope(path=a_seg, method="HEAD"))
+        self.assertEqual((200, b"564", b""), (head[0], head[1][b"content-length"], head[2]))
+        self.assertEqual(304, (await self.request(self.scope(path=a_seg, extra=[
+            (b"if-none-match", a_data[1][b"etag"])])))[0])
+        self.assertEqual(409, (await self.request(self.scope(path=a_seg.replace("viewerA", "viewerB"),
+                                                             token=b"token-B")))[0])
+        self.assertEqual(409, (await self.request(self.scope(path=a_seg.rsplit("/", 1)[0]+"/unknown")))[0])
+        self.assertEqual(403, (await self.request(self.scope(path=a_url, actor=b"gateway")))[0])
+        self.assertEqual(400, (await self.request(self.scope(path=a_url, query_string=b"path=x")))[0])
+        self.assertEqual(404, (await self.request(self.scope(path=a_url, method="HEAD")))[0])
+        self.revision = "rebuilt"
+        self.assertEqual(409, (await self.request(self.scope(path=a_seg)))[0])
+        self.assertEqual(1, runner.call_count)
+
+    async def test_hls_disconnect_cancels_producer_without_caching(self):
+        import threading
+        from test.test_live_tv_hls import ts_data
+        runner = self.hls_setup()
+        ref = self.delivery.prepare_hls("viewerA", b"token-A", self.ref.media_id)
+        url = ref.media_url.replace("/live-tv/v1", "/internal/v1")
+        playlist = await self.request(self.scope(path=url))
+        segment = next(s for s in playlist[2].decode().splitlines() if s.startswith("segments/"))
+        target = url.rsplit("/", 1)[0] + "/" + segment
+        entered = threading.Event()
+        def until_cancelled(path, handle, plan, segment, check):
+            entered.set()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                check()
+                time.sleep(.01)
+            self.fail("segment generation was not cancelled")
+        runner.side_effect = until_cancelled
+        queue, sent = asyncio.Queue(), []
+        queue.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+        async def send(message):
+            sent.append(message)
+        task = asyncio.create_task(self.app(self.scope(path=target), queue.get, send))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+            await queue.put({"type": "http.disconnect"})
+            await asyncio.wait_for(task, 5)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual([], sent)
+        runner.side_effect = None
+        runner.return_value = ts_data()
+        self.assertEqual(200, (await self.request(self.scope(path=target)))[0])
+        self.assertEqual(2, runner.call_count)
+
+    async def test_hls_revocation_during_conversion_and_expiry(self):
+        from test.test_live_tv_hls import ts_data
+        runner = self.hls_setup()
+        ref = self.delivery.prepare_hls("viewerA", b"token-A", self.ref.media_id)
+        url = ref.media_url.replace("/live-tv/v1", "/internal/v1")
+        playlist = await self.request(self.scope(path=url))
+        segment = next(s for s in playlist[2].decode().splitlines() if s.startswith("segments/"))
+        segment_url = url.rsplit("/", 1)[0] + "/" + segment
+        saved = self.contexts["viewerA"]
+        def revoke(*args):
+            self.contexts.pop("viewerA")
+            return ts_data()
+        runner.side_effect = revoke
+        self.assertEqual(401, (await self.request(self.scope(path=segment_url)))[0])
+        self.contexts["viewerA"] = saved
+        runner.side_effect = None
+        self.assertEqual(200, (await self.request(self.scope(path=segment_url)))[0])
+        self.assertEqual(2, runner.call_count)
+        self.now = self.timing.valid_until_ms
+        self.assertNotEqual(200, (await self.request(self.scope(path=url)))[0])
+        self.assertNotEqual(200, (await self.request(self.scope(path=segment_url)))[0])
+        self.assertEqual(2, runner.call_count)
 
     async def test_probe_cache_requires_current_viewer_and_schedule(self):
         from fs42.live_tv.probe import MediaProbeCache
@@ -174,6 +592,13 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("remux", remux.mode)
         self.assertEqual(1, runner.call_count)
         runner.side_effect = RenditionError("render_failed")
+        # A compatible repeat must reuse the completed bytes even when a new
+        # render would fail. Its private reference must still be independent.
+        cached = self.delivery.prepare("viewerA", b"token-A", ref.media_id)
+        self.assertEqual("remux", cached.mode)
+        self.assertNotEqual(remux.media_id, cached.media_id)
+        self.assertEqual(1, runner.call_count)
+        self.delivery._renditions = RenditionStore(runner=runner)
         with self.assertRaises(MediaError) as failed:
             self.delivery.prepare("viewerA", b"token-A", ref.media_id)
         self.assertEqual(503, failed.exception.status)
@@ -363,6 +788,9 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(importlib.util.find_spec("uvicorn"), "requires installed Uvicorn")
     async def test_real_http_range_and_head(self):
         import uvicorn
+        runner = self.hls_setup()
+        hls = self.delivery.prepare_hls("viewerA", b"token-A", self.ref.media_id)
+        hls_url = hls.media_url.replace("/live-tv/v1", "/internal/v1")
         config = uvicorn.Config(self.app, host="127.0.0.1", port=0, lifespan="on",
                                 interface="asgi3", proxy_headers=False, access_log=False,
                                 log_level="warning", timeout_graceful_shutdown=2)
@@ -389,6 +817,21 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
                     conn.request("GET", self.url, headers=dict(headers, Range="bytes=1024-"))
                     response = conn.getresponse()
                     self.assertEqual((416, "bytes */1024", b""), (response.status, response.getheader("Content-Range"), response.read()))
+                    conn.request("GET", hls_url, headers=headers)
+                    response = conn.getresponse()
+                    self.assertEqual(200, response.status)
+                    playlist = response.read().decode()
+                    self.assertIn("#EXTM3U", playlist)
+                    segment = next(s for s in playlist.splitlines() if s.startswith("segments/"))
+                    target = hls_url.rsplit("/", 1)[0] + "/" + segment
+                    conn.request("GET", target, headers=headers)
+                    response = conn.getresponse()
+                    self.assertEqual((206, "bytes 5-9/564", b"xxxxx"),
+                                     (response.status, response.getheader("Content-Range"), response.read()))
+                    conn.request("HEAD", target, headers=headers)
+                    response = conn.getresponse()
+                    self.assertEqual((206, "5", b""), (response.status, response.getheader("Content-Length"), response.read()))
+                    self.assertEqual(1, runner.call_count)
                 finally:
                     conn.close()
             await asyncio.to_thread(client)

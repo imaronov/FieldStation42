@@ -354,7 +354,7 @@ accurate input seeking and an output duration cap, not keyframe-only cuts.
 Default streams are selected, ignoring cover art; no subtitle or alternate
 audio selection is implemented here. Animated image conversion is not
 supported by this preparation interface. The baseline is not a comprehensive
-browser capability test; quality and capabilities are later tasks.
+browser capability test; task 17 adds quality policy below.
 
 The selected UTC occurrence defines the clip (including a clock-offset
 discontinuity); the current live seek is recalculated after preparation
@@ -373,14 +373,15 @@ invalid MP4, missing executable, or busy capacity fails safely instead of
 falling back to an incompatible or unclipped source. The source path fallback
 on non-procfs hosts has the same transient path-swap caveat as probing.
 
-One in-process render runs at a time, with a 45-second deadline and 64 MiB
+The original foundation allowed one in-process render at a time, with a 45-second deadline and 64 MiB
 output ceiling. Completed representations have unique, viewer-bound IDs,
-and the in-memory LRU retains at most 16 representations and 128 MiB
-(excluding in-flight output and actively served responses); no disk files
-are created. Expired entries are pruned on access; eviction requires a fresh
-prepare. This intentionally bounded progressive foundation cannot guarantee
-large-file or real-time conversion; shared transcodes, configured limits,
-HLS, adaptive quality and client recovery are separate tasks. The output
+and the in-memory LRU retains at most 16 private bindings, 16 distinct byte
+objects and 128 MiB (excluding in-flight output and actively served responses);
+no disk files are created. Expired bindings are pruned on access; eviction
+requires a fresh prepare. Task 24 shares compatible completed bytes while
+retaining separate bindings. This intentionally bounded progressive foundation
+cannot guarantee large-file or real-time conversion; configured limits and
+adaptive quality are separate tasks. The progressive output
 uses fragmented MP4 and byte-range serving, not an HLS playlist; actual browser
 seek and codec support require device verification.
 
@@ -389,12 +390,121 @@ range/validator/no-store implementation, with a representation-specific
 ETag and source/session/schedule identity checked throughout streaming.
 Another viewer or old schedule cannot use the prepared ID. Raw authorized
 source delivery remains intact for task 13 callers. No new public routes,
-HLS playlists, viewer admission or gateway exposure are added.
+viewer admission or gateway exposure are added by task 15.
+
+## Entry-scoped HLS playlists and shared segments (task 16)
+
+The internal synchronous MediaDelivery.prepare_hls(viewer_id, token_bytes,
+media_id) takes the current authorized raw source reference, uses the same
+probe cache, UTC occurrence, clip and default stream selection as task 15,
+and returns an HLSReference (opaque playlist URL, source window, UTC anchor,
+rendition-relative seek and validity). Call on a worker thread. It does not
+change the schedule or pre-render the entire entry. Unknown-duration sources,
+still images and unsupported/unplayable sources fail safely; direct play
+remains available for compatible media and static slates.
+
+Private GET /internal/v1/viewers/{viewer_id}/hls/{media_id}/index.m3u8 serves
+an immutable entry-scoped media playlist, not an indefinite sliding live
+playlist. Each six-second planned interval (shorter final interval) has
+a viewer-bound opaque ID and relative segments/{segment_id} URI, with no
+source path, token, query string or external URL. The VOD playlist includes
+target duration, media sequence, independent segments, UTC program date-time,
+discontinuities between independent timestamp domains, and ENDLIST.
+The future client uses the live seek/anchor and replaces the plan at the
+authoritative entry boundary. A playlist is limited to 2048 segments.
+
+GET/HEAD /internal/v1/viewers/{viewer_id}/hls/{media_id}/segments/{segment_id}
+generates the requested interval on demand, reusing the local-only,
+accurate-seek H.264/AAC conversion settings and selecting MPEG-TS output.
+Independent encoding avoids keyframe-only stream-copy boundaries; actual
+media durations are frame/packet quantized and the playlist advertises the
+planned durations. Frame-accurate playback, discontinuity handling and
+decoder interoperability need real FFmpeg and browser testing. TS packet
+framing is checked before publishing the result. No multi-quality variant,
+track selection, remote URL or HLS client is implemented.
+
+The same HTTP range/conditional/no-store implementation serves segment bytes,
+with the ETag derived from actual bytes. Every playlist and segment request
+authenticates the viewer, opens the current verified source, and matches the
+plan to the current schedule and playback revision before cache access.
+The source and authorization are rechecked during generation and transfer.
+Plan references expire at their schedule boundary. Invalid or cross-viewer
+IDs cannot read a shared segment. A client disconnect interrupts generation
+and waits for its worker before closing the verified descriptor.
+
+The in-memory shared LRU keys completed bytes by canonical source path,
+full file identity, exact source interval, default stream indices and
+encoding profile version, not viewer or schedule ID. Compatible concurrent
+requests coalesce; each waiter checks its own authorization. A cancelled or
+revoked producing request fails its waiters with a retryable error rather
+than publishing stale bytes. Task 24 retains these independent authorization
+checks and applies the same coalescing pattern to progressive renders. The initial bounds are 64
+playlist references, 512 cached segments / 128 MiB retained, two concurrent
+distinct segment renders, 8 MiB per segment and a 30-second render timeout
+(excluding bytes held by active responses). No persistent files or public
+gateway exposure are added; admission, browser recovery and automatic
+adaptive multi-rendition HLS remain later tasks.
+
+## Quality selection and compatible audio (task 17)
+
+The trusted ViewerMediaContext now carries quality (auto, 480p, 720p,
+1080p, 1440p, 2160p, original), a per-viewer max_resolution ceiling
+(default original), and audio_only (default false). These are validated
+at the authorization boundary; no media URL/query option can choose
+encoder parameters. The validated service live_tv max_resolution and
+max_bitrate_kbps settings reach MediaDelivery at startup. No viewer
+session registry or public set_quality command is introduced yet.
+
+The selected resolution cannot exceed the server or viewer maximum.
+Auto chooses the smallest preset containing the source dimensions within
+those ceilings (unknown dimensions use the ceiling). Manual selection
+sets an upper bound, not a request to upscale. Original disables the
+resolution cap only when both ceilings permit it. Compatible complete
+sources may direct-play or remux if their video fits the cap; smaller
+caps force transcoding. Verified static image slates remain direct assets.
+The profile preserves aspect ratio and uses even dimensions for H.264.
+Progressive and HLS references include the effective quality name and
+audio-only flag; no adaptive master playlist is generated.
+
+| Quality ceiling | Target maximum dimensions | Video encoding target |
+| --- | --- | --- |
+| 480p | 854 x 480 | 1200 kbps |
+| 720p | 1280 x 720 | 2500 kbps |
+| 1080p | 1920 x 1080 | 4000 kbps |
+| 1440p | 2560 x 1440 | 7000 kbps |
+| 2160p | 3840 x 2160 | 12000 kbps |
+| original | Uncapped | 12000 kbps |
+
+For transcoding the configured bitrate target limits the video and AAC
+encoding budgets; AAC defaults to up to 128 kbps, stereo, 48 kHz,
+low-complexity profile. Existing AAC-LC mono/stereo at 44.1/48 kHz can
+be copied, as can compatible whole-file MP3. Incompatible default audio
+(e.g. AC-3, multichannel AAC, PCM or unsupported sample rate) is converted
+instead of switching to another track. Audio-only viewers receive the
+default audio without video; sources without audio fail safely when
+audio-only is requested. Video with no audio remains silent. This is
+a codec compatibility heuristic, not a guarantee for every device.
+The bitrate values are encoder targets, not strict bandwidth enforcement;
+direct/remux source rates, segment overhead, global bandwidth and live
+resource budgets are handled in later tasks.
+
+The quality choice, per-viewer ceiling, audio-only flag and server policy
+are bound into opaque revision-sensitive source references. A changed
+selection makes old representations stale even if a registry has not yet
+incremented the playback revision. Reprepare against the same authoritative
+clock and source window; no schedule mutation, restart from the beginning,
+or change to planned programme timing. Shared HLS bytes additionally key
+on the effective resolution and encoding bitrates (unused video/audio
+parameters do not affect the key). Identical source interval and encoding
+profile still share bytes across viewers; different profiles cannot reuse
+incompatible segments. Subtitle and explicit alternate audio-track
+selection, browser quality controls, admission, adaptive bandwidth
+estimation and client failure handling remain separate tasks.
 
 ## Test
 
 ```sh
-python -m unittest test.test_live_tv_clock test.test_live_tv_timeline test.test_live_tv_service test.test_live_tv_contract test.test_live_tv_playback test.test_play_point_query test.test_live_tv_recovery test.test_live_schedule_agent test.test_live_tv_media test.test_live_tv_probe test.test_live_tv_rendition -v
+python -m unittest test.test_live_tv_clock test.test_live_tv_timeline test.test_live_tv_service test.test_live_tv_contract test.test_live_tv_playback test.test_play_point_query test.test_live_tv_recovery test.test_live_schedule_agent test.test_live_tv_media test.test_live_tv_probe test.test_live_tv_rendition test.test_live_tv_hls test.test_live_tv_quality -v
 ```
 
 Tests include the actual local socket and process ownership/crash recovery,
@@ -402,3 +512,338 @@ ASGI health/authentication/lifespan, CLI/config integration, contract checks,
 and temporary SQLite schedules checked against the physical play-point query.
 The real Uvicorn HTTP test requires installed Uvicorn; POSIX permission tests
 run only on POSIX. The real WAV probe test requires FFprobe on PATH; actual conversion tests require FFmpeg and FFprobe. These tests do not demonstrate playback or device support.
+
+
+## Subtitle and audio track selection (task 18)
+
+The internal authorized `MediaDelivery.tracks(viewer_id, token, media_id)`
+returns audio/subtitle stream indices, codec, sanitized language, default and
+forced flags, and a selectable flag from the existing file-identity probe cache.
+Audio defaults to the existing preferred stream; a trusted viewer context can
+select a specific audio index. Subtitle defaults to off (including forced tracks)
+and an explicit supported embedded text index enables WebVTT. Wrong-kind,
+unknown, or unsupported indices fail closed. Selected audio is mapped alone
+and converted to compatible AAC when needed. The resolved track indices and
+optional subtitle URL are returned with progressive and HLS references.
+
+The subtitle sidecar uses the same source window and authoritative seek/anchor
+as the A/V rendition: overlapping cues are clipped and rebased to zero;
+styling is discarded and text escaped. The fixed file-only FFmpeg input,
+one concurrent extraction, 15-second deadline and 1 MiB output limit bound
+work; at most 64 private sidecars remain in the process-local LRU until entry
+expiry/eviction. Every GET/HEAD checks viewer, revision, current file identity
+and track preferences before cache access. A change of either preference
+invalidates old URLs; audio affects the shared segment key, subtitles do not.
+No external subtitle files, bitmap/OCR, forced auto-enable, burn-in, HLS
+alternate-rendition playlist, viewer command or browser UI is introduced.
+
+
+## Buffering and media failure recovery (task 19)
+
+The private recovery endpoint accepts a bounded report from the current
+authorized viewer. It never trusts a client timestamp, seek position, failed URL
+or path; it resolves the current scheduled entry using the same clock, revision,
+and source/file authorization as normal media delivery. The resulting plan
+uses a fresh rendition-relative live seek, not a paused position. Buffering
+prefers lazy HLS; persistent buffering or a repeated media error can try the
+other compatible transport. Both transports retain all trusted track and
+quality choices. New HLS plans reuse valid shared segment bytes; failures do
+not cache invalid output or evict unrelated viewers' data.
+
+A per-viewer gate permits one active recovery, at most two global recoveries,
+and a bounded 256-viewer retry history, with 1/2/4/8/15-second monotonic
+backoff (reset after 60 seconds of inactivity). No busy retry loop, global
+cache flush or schedule rebuild for a codec/network failure. For missing or
+expired schedules, existing resolver/build requests provide building_schedule;
+off-air and technical difficulty return explicit safe states without an old
+plan. Revocation, tune/preferences changes and expired windows invalidate
+the result. The internal request is bounded, and disconnect signals the
+existing preparation checks to stop work. HTTP 429 includes retry_after_ms.
+No viewer admission, heartbeat, browser UI or automatic browser event listener
+is implemented here. The later player should report sustained buffering
+rather than every waiting event, honor the returned delay, refresh current
+state on 409, stop on 401/403, and attach only a fresh plan with authoritative
+seek. A null plan must clear stale playback rather than retry stale bytes.
+
+## Unique authorized viewer sessions (task 20)
+
+The private backend accepts `POST /internal/v1/viewers` from the authenticated
+`admission` actor. A bounded `ViewerCreate` JSON object can include an explicit
+configured standard/loop channel, device name, and capability hints. Omitting
+the channel creates an untuned viewer. Each admission reserves its own in-memory
+slot, with a random viewer ID and independent 256-bit credential; only the
+credential digest is retained. The private 201 response includes initial state,
+heartbeat interval, server-clock expiry and cookie issuance material, and must
+never be forwarded verbatim to a browser.
+
+The scoped `GET /internal/v1/viewers/{viewer_id}/state` and existing media and
+recovery routes authenticate against that exact viewer. The admission snapshot
+has revision zero and no prepared plan. An unlocked viewer with an initial
+channel can use existing recovery to resolve and prepare the current live entry;
+admission itself does not start a transcode or generate schedules. Locked stations
+cannot issue media or recover playback. `allow_new_connections`, `max_viewers`
+and `session_timeout_seconds` come from the existing Live TV configuration.
+Expired slots are reclaimed on admission; expired credentials are rejected, and
+backend restart discards all sessions. Task 22 adds rolling heartbeat expiry.
+
+Public console gateway/cookie issuance, pairing and administrative session
+controls remain separate tasks. See tasks 21 and 22 below for tuning and liveness.
+Do not expose this private API directly to browsers.
+
+## Independent viewer tuning (task 21)
+
+The private `POST /internal/v1/viewers/{viewer_id}/commands` route accepts
+the authenticated viewer's `tune`, `channel_up`, `channel_down` and `previous`
+commands using the version-1 Command/CommandResult contract. State reads expose
+the viewer's current/previous channel, state version, playback revision and
+event sequence. Unknown or unsupported targets fail without changing state;
+channel up/down traverse visible scheduled channels in numeric order and wrap.
+Explicit tune can select a configured hidden channel; locked channels show the
+locked state without granting media access. Previous swaps the last two distinct
+channels; re-tuning the current channel retains the previous channel.
+
+Each accepted tuning operation advances the playback revision and clears the
+plan (status tuning or locked). Existing recovery resolves the new channel at
+authoritative server time using that revision; old media URLs and recovery
+requests cannot authorize the new playback. Nothing changes the physical player,
+other viewers, or the authoritative schedule. Neither tuning nor state reads
+refresh session expiry. Command deduplication is scoped to the authenticated
+viewer and retains up to 128 successful acknowledgments for 60 seconds;
+capacity exhaustion safely rejects new commands rather than evicting live retry
+history. Identical retries return the original acknowledgment; changed payloads
+or stale revisions return 409. Remote, WebSocket, non-tuning actions and the
+public gateway remain later tasks.
+
+## Viewer heartbeats, expiry and reconnection (task 22)
+
+`POST /internal/v1/viewers/{viewer_id}/heartbeat` authenticates the viewer actor
+and its scoped credential before parsing the bounded Heartbeat JSON object,
+then rechecks authorization atomically when renewing the lease. A successful
+heartbeat returns the current ViewerState with fresh server time and expiry
+(`server_time_ms + session_timeout_seconds * 1000`). Only heartbeats renew the
+lease: state, commands, media and recovery do not. The backend retains the
+last heartbeat time and bounded, validated diagnostics; browser position,
+sequence and revision reports never change the channel, playback revision,
+schedule or live seek. Reports for a stale revision do not replace current
+diagnostics. Tuning clears old playback diagnostics. An expiry change advances
+the state version and event sequence, not playback revision.
+
+Expiry is checked at authorization and admission and periodically reaped by
+the ASGI lifespan worker. A monotonic idle deadline additionally prevents a
+backward server-wall-clock correction from extending a session. The worker
+stops on shutdown; expired credentials cannot be renewed. An expired or unknown
+credential receives the existing generic 401; there is no resurrection or
+cross-instance replay. The server retains only the credential digest. The
+future gateway can refresh its existing scoped cookie to `expires_at_ms` from
+the successful private response, without returning the token in ViewerState.
+
+Reconnection within the lease uses the same viewer ID and scoped credential
+with GET state or POST heartbeat, preserving independent tuning, previous
+channel and current revision; use the existing recovery endpoint at that
+revision to resolve the current server-time plan, not the browser's last seek.
+After expiry or backend restart, recreate through admission with a new ID and
+credential and optionally the desired initial channel; never replay an old
+session's commands. Browser cookie handling, heartbeat scheduling/backoff and
+WebSocket transport are deferred to the gateway and Watch TV UI tasks.
+
+## Concurrent viewing across channels (task 23)
+
+Each admitted viewer remains independently tuned to its requested channel.
+Viewer operations serialize only against other operations for the same viewer;
+the brief registry lock protects admission, membership, expiry and atomic
+publication of state. Slow policy checks do not hold that global lock. Before
+returning authorized state/media or committing a heartbeat or tune, the registry
+rechecks the live record and both expiry clocks, so a reaped session cannot be
+resurrected by an in-flight operation.
+
+The schedule resolver initializes shared station configuration and SQLite query
+infrastructure once, under a first-use lock. Independent channel lookups then
+run concurrently using the existing per-operation database connections and
+authoritative clock, without a shared current-channel cursor. The existing
+viewer-scoped media IDs, playback revisions, recovery permits and delivery
+checks remain in force: tuning or expiring one viewer cannot revoke another
+viewer's plan. Concurrent requests remain subject to existing bounded probe,
+recovery, rendition and HLS work limits; task 24 adds progressive sharing and
+expanded resource-budget controls remain a subsequent task.
+
+## Shared compatible transcodes and cached segments (task 24)
+
+Progressive remux/transcode bytes are now reused across authorized viewers,
+including different channels with the same source window. The private cache key
+contains canonical source path, verified file identity, rendition format and
+profile version, exact source interval, selected video/audio stream indices and
+effective encoding parameters. Subtitle sidecars and viewer timing are not part
+of the encoded audiovisual bytes. HLS keeps its separate, equivalent segment
+key with exact segment interval and TS profile. Different sources, clips,
+tracks, quality parameters or output formats do not share work.
+
+Compatible concurrent requests wait for the same in-flight render while
+checking their own credentials, revision, source and schedule. An unauthorized
+waiter stops independently; producer failure, cancellation or revocation never
+publishes partial bytes or exposes the producer's error to other viewers.
+Still-authorized waiters receive the existing retryable recovery outcome and
+may retry. The initial one-progressive-render and two-segment-render limits are
+replaced by the shared configured A/V transcode budget in task 25.
+
+Each preparation still generates its own opaque viewer-bound URL, current
+server-time seek, expiry, revision association and optional subtitle URL.
+Cached bytes confer no authorization. A tune or expiry invalidates only that
+viewer's old binding; another still-authorized viewer can continue. Progressive
+shared bytes count once toward the existing LRU budget; evicting bytes removes
+their bindings, never substitutes a new representation under an existing URL.
+Expired bindings are removed independently of retained reusable bytes. No
+public cache keys, persistent cache, shared credentials or new API are added.
+
+## Configured resource limits (task 25)
+
+The backend applies the validated `live_tv` startup settings, without changing
+the physical player or the schedule. The registry checks `max_viewers` and
+`allow_new_connections` atomically on admission, reclaiming expired leases.
+Heartbeats keep only their own viewer slot alive. No extra session is admitted
+when capacity is full; the existing `VIEWER_LIMIT` response is retained.
+
+`max_bitrate_kbps` and `max_total_bandwidth_kbps` now enforce per-viewer and
+aggregate media-body egress budgets in addition to the existing encoding target.
+Thread-safe token buckets use monotonic elapsed time and decimal kilobits per
+second. All of one viewer's concurrent media, range, HLS and subtitle requests
+share a bucket. Both buckets must permit a debit atomically; bursts are bounded
+to one chunk (at most 256 KiB) or one second of capacity, whichever is smaller.
+HEAD, no-body conditional responses and unauthorized requests consume no media
+budget. Before response headers, bounded wait failure returns retryable 429
+`BANDWIDTH_LIMIT` with `Retry-After`. During transfer, debit before sending each
+chunk, recheck viewer/session/source authorization after pacing, and terminate
+on disconnect, expiry or the existing idle timeout rather than silently
+truncating a successful response. The limits count ASGI response-body bytes,
+not HTTP/TLS headers, TCP retransmissions, unrelated console traffic or the
+physical player. They are not a guarantee of hardware/network capacity.
+
+`max_concurrent_transcodes` is one process-wide nonblocking A/V render budget
+shared by progressive transcodes and HLS segment encoders. A cache hit or
+compatible in-flight waiter does not consume another permit. Capacity failure
+returns retryable 429 `TRANSCODE_LIMIT` with `Retry-After`; permits are released
+on success, failure or cancellation. A zero limit disables A/V encoding; HLS
+preparation is denied and recovery selects progressive direct play/remux only.
+Remuxing remains independently bounded to one job; subtitle extraction and
+metadata probes retain their own original bounded work limits. Existing
+producer-cancellation retry behavior remains unchanged.
+
+`segment_cache_mb` controls retained HLS segment bytes (MiB, 1024² bytes); the
+existing 512-entry LRU and 8 MiB per-segment output ceiling also apply. An
+individual valid segment larger than the retention budget may be served to
+the authorized request and compatible waiters without caching it. Progressive
+rendered bytes retain the separate 128 MiB/16-artifact and 16-binding caps and
+64 MiB output ceiling; subtitle and metadata caches remain independently
+bounded. In-flight output and active response buffers are outside retained
+cache accounting. All limits apply to the single backend process; changing
+startup resource settings requires backend restart until config reload is
+implemented. No admin diagnostics or public gateway changes are included.
+
+### Static Watch TV page (task 26)
+
+The console static mount serves `/static/watch_tv.html`, with the existing
+default console theme and local `watch_tv.css` and `watch_tv.js` assets.
+The standalone page has a responsive player/channel-area shell, accessible
+disconnected status, empty channel list and a hidden, source-free video
+element. `window.fs42WatchTV.renderStatus(status)` renders the documented
+viewer status enum without accessing network or storage; unknown values fall
+back to disconnected. No viewer session, media request, tuning, navigation
+integration, or device-specific controls are introduced here. Those remain
+separate subsequent tasks.
+
+### Console navigation (task 27)
+
+The shared console menu shows **Watch TV** when `live_tv.enabled` is true,
+independently of the physical player's queue connection. A read-only
+`GET /summary/features` returns only `live_tv_enabled` (a boolean); it is
+public like the Home page and is not cached. An unavailable or older server
+without this endpoint leaves Watch TV hidden without suppressing Remote.
+The link opens `/static/watch_tv.html` under existing console authentication
+rules; the feature flag is discovery only, not a viewer authorization grant.
+No playback, admission, gateway, or remote commands are added in this task.
+
+### Player and channel browser (task 28)
+
+Watch TV connects explicitly, creates a separate viewer for each page, lists
+visible scheduled channels under scoped authorization, and uses revision-checked
+tune/previous commands. The viewer gateway forwards only the implemented viewer
+subset of the v1 manifest to the discovered, instance-checked loopback service.
+It keeps credentials in path-scoped HttpOnly SameSite=Strict cookies (Secure on
+HTTPS), checks same-origin mutations, and streams authorized media/ranges without
+buffering complete responses. Admission uses existing console authentication.
+Native HLS is used when supported; other browsers request progressive media.
+Playback seeks and plan boundaries use recovery's server-time anchor and a
+monotonic client elapsed clock. Heartbeats renew the lease independently of
+media preparation; expiry creates a fresh viewer and retunes, not a replay of
+old commands. Disconnect revokes the viewer; abandoned tabs expire on the server.
+The page holds only the viewer locator in memory (reload starts a fresh viewer
+to avoid copying a duplicate tab's session). Device-specific controls, guide,
+remote pairing, administration and additional channel types remain deferred.
+
+### Adaptive Watch TV layouts (task 29)
+
+The existing Watch TV player, buttons and channel browser use one responsive
+layout; resizing or rotating the viewport does not recreate the video element,
+change the viewer session, or send any command. Phones stack player and channels
+with full-width Connect and 44 CSS-pixel minimum controls; portrait tablets use
+a two-column channel grid. Landscape tablets, desktop and short landscape phones
+place the browser alongside the player with an independently scrollable channel
+rail. The video is contained within the player without cropping, including on
+short viewports. Large landscape windows (or qualifying smaller non-pointer
+landscape displays) use larger controls and type with safe screen margins for
+TV-distance viewing. These are CSS viewport/input heuristics, not hardware
+detection or user preferences. Automated Chromium geometry checks cover empty
+and populated channel lists at representative phone, tablet, desktop, 1080p and
+4K viewports, including long channel names and reachable final channels. This
+does not establish support on particular physical TVs or mobile browsers;
+directional navigation, UI scale preferences and actual device certification
+remain separate tasks.
+
+### Scheduled program information and guide (task 30)
+
+The existing authenticated viewer channel response additionally carries a
+read-only guide snapshot for the visible, supported channels. The same persisted
+Liquid schedule supplies current and upcoming titles and station-local schedule
+times (three-hour window, at most twelve blocks per channel). Locked channels
+expose no program metadata; hidden channels are excluded. Queries project only
+title/type/time columns, never media paths, plans or catalog content; this does
+not generate schedules, renew leases, tune, or prepare media. Missing or failed
+schedule reads leave discovery usable. The response is scoped to viewer,
+instance and playback revision and includes one authoritative clock sample.
+Successful recovery additionally projects the selected program title, schedule
+revision and UTC program bounds from the same validated media selection.
+Watch TV uses that program preferentially, with a labelled schedule-only
+fallback while media is unavailable. Progress is schedule elapsed time (including
+commercials), anchored to server time and monotonic browser elapsed time, not
+video position or client wall time. Guide refreshes follow heartbeat, tuning and
+program expiry; stale responses are discarded on viewer/revision changes and
+metadata is cleared on disconnect or authorization loss. The guide is a responsive
+read-only list, with station-local date/time labels rather than browser-local
+timezone conversion. The current window uses the existing DST-aware timeline.
+
+### Watch TV input and focus navigation (task 31)
+
+Watch TV keeps its native buttons, link and video controls. Touch users tap the
+same buttons and scroll the page or channel rail using normal browser behavior;
+no swipe-to-tune gesture or custom touch remote is introduced. Tab/Shift+Tab and
+standard Enter/Space follow browser semantics. Arrow keys (including common
+legacy directional key names/codes) move focus among app controls, channel
+buttons and read-only program guide cards using their rendered positions, with
+same-row/column movement preferred. Offscreen channel buttons scroll into view;
+long guide cards can be scrolled by the vertical arrow keys. TV OK/Select
+aliases call the existing click action once, and repeated or temporarily
+unavailable activations are suppressed. Directional movement alone never tunes
+or changes a viewer session. Native video focus is reachable through Tab/touch;
+the page does not intercept video, fullscreen, modified, or unrelated keys.
+
+Channel buttons and guide cards retain their DOM identities across heartbeat,
+guide and state updates. A temporarily busy button keeps focus while its
+existing command guard rejects additional activation. If a focused channel is
+removed, focus moves to a remaining channel or enabled page control; Connect
+and Disconnect hand off focus when their actions become unavailable. Focus is
+not moved on background updates when the user is in another region. This is
+browser event navigation, not brand-specific TV remote integration; physical
+remote controls, playback, authorization and later remote-overlay tasks are
+unchanged. Headless Chromium covers focus and synthetic key/touch events at
+representative phone, tablet, desktop and TV viewport sizes. Actual remote
+hardware, native video control behavior and touch-device certification are
+separate compatibility tests.

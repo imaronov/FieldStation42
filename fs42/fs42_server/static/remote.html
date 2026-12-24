@@ -36,6 +36,7 @@
 		</div>
 		<script src="/static/common.js"></script>
 		<script src="/static/fs42_client.js"></script>
+<script src="/static/remote_commands.js"></script>
 		<script>
 			// Initialize theme
 			document.addEventListener('DOMContentLoaded', function () {
@@ -1366,7 +1367,7 @@
 					try {
 						const channelNumber = parseInt(channelInput);
 						console.log(`Sending channel change to ${channelNumber}`);
-						await window.fs42Api.get(`player/channels/${channelNumber}`);
+						await window.fs42RemoteCommands.physical(window.fs42Api).tune(channelNumber);
 						console.log(`Changed to channel ${channelNumber}`);
 						// The status polling will update the display with actual channel info
 					} catch (error) {
@@ -1396,7 +1397,7 @@
 				updatePreviousChannelButton();
 				display.textContent = 'PREV CH';
 				try {
-					await window.fs42Api.post('player/channels/previous');
+					await window.fs42RemoteCommands.physical(window.fs42Api).previous();
 				} catch (error) {
 					console.error('Previous channel command failed:', error);
 					display.textContent = 'ERROR';
@@ -1472,7 +1473,7 @@
 				channelInput = '';
 				isInputtingChannel = false;
 				try {
-					await window.fs42Api.get(`player/channels/${channel}`);
+					await window.fs42RemoteCommands.physical(window.fs42Api).tune(channel);
 					display.textContent = `CH ${String(channel).padStart(3, '0')}`;
 					stationPicker.close();
 				} catch (error) {
@@ -1744,7 +1745,7 @@
 					case 'ch_up':
 						display.textContent = 'CHANNEL UP';
 						try {
-							await window.fs42Api.get('player/channels/up');
+							await window.fs42RemoteCommands.physical(window.fs42Api).channelUp();
 							console.log('Channel up command sent');
 							// The status polling will update the display with actual channel
 						} catch (error) {
@@ -1759,7 +1760,7 @@
 					case 'ch_down':
 						display.textContent = 'CHANNEL DOWN';
 						try {
-							await window.fs42Api.get('player/channels/down');
+							await window.fs42RemoteCommands.physical(window.fs42Api).channelDown();
 							console.log('Channel down command sent');
 							// The status polling will update the display with actual channel
 						} catch (error) {
@@ -1811,7 +1812,7 @@
 						break;
 					case 'guide':
 						try {
-							await window.fs42Api.post('player/channels/guide');
+							await window.fs42RemoteCommands.physical(window.fs42Api).guide();
 							display.textContent = 'GUIDE';
 							console.log('Guide command sent');
 						} catch (error) {

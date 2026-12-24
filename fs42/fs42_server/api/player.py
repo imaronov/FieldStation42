@@ -10,6 +10,7 @@ from fs42.station_manager import StationManager
 from fs42.fs42_server.api.media import PROJECT_ROOT
 from fs42.subtitle_style import read_subtitle_style
 from fs42.player_ipc import PlayerCommandClient
+from fs42.remote_commands import ChannelAction, ChannelCommand
 
 router = APIRouter(prefix="/player", tags=["player"])
 
@@ -221,15 +222,10 @@ async def get_connected(request: Request):
 
 @router.get("/channels/{channel}")
 async def player_channel(channel: str, request: Request):
-    command = {"command": "direct", "channel": -1}
-    if channel.isnumeric():
-        command["channel"] = int(channel)
-    elif channel == "up":
-        command["command"] = "up"
-    elif channel == "down":
-        command["command"] = "down"
-    else:
+    intent = ChannelCommand.from_physical_channel(channel)
+    if intent is None:
         return {"error": "Invalid channel command. Use a number, 'up', or 'down'."}
+    command = intent.physical_payload()
 
     command_queue = request.app.state.player_command_queue
     if isinstance(command_queue, PlayerCommandClient):
@@ -244,7 +240,7 @@ async def player_channel(channel: str, request: Request):
 
 @router.post("/channels/previous")
 async def player_previous_channel(request: Request):
-    connected_command_queue(request).put({"command": "previous"})
+    connected_command_queue(request).put(ChannelCommand(ChannelAction.PREVIOUS).physical_payload())
     return {"status": "ok"}
 
 

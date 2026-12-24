@@ -126,6 +126,13 @@ class RuntimeTests(unittest.TestCase):
         agent.stop.assert_called_once_with()
         self.assertFalse(requests.request_build("A"))
 
+    def test_backend_passes_validated_quality_settings(self):
+        def serve(app, listener):
+            self.assertEqual("720p", app.app.media_delivery._max_resolution)
+            self.assertEqual(2200, app.app.media_delivery._max_bitrate_kbps)
+        self.assertTrue(run_backend({"enabled": True, "max_resolution": "720p",
+                                     "max_bitrate_kbps": 2200}, self.runtime, serve))
+
     def test_backend_run_publishes_and_cleans_up_through_lifespan(self):
         def serve(app, listener):
             self.assertEqual("127.0.0.1", listener.getsockname()[0])
@@ -223,11 +230,14 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("degraded", health["status"])
         self.assertEqual(b"health-1", dict(start["headers"])[b"x-fs42-request-id"])
         self.assertNotIn(self.owner.endpoint.token, body["body"].decode())
-        for method, path in [("POST", "/internal/v1/viewers"), ("GET", "/player/status"),
+        for method, path in [("GET", "/player/status"),
                              ("GET", "/live-tv/v1/health"), ("POST", "/internal/v1/health")]:
             start, body = await self.call(self.scope(method=method, path=path))
             self.assertEqual(404, start["status"])
             self.assertEqual("NOT_FOUND", json.loads(body["body"])["code"])
+        start, body = await self.call(self.scope(method="POST", path="/internal/v1/viewers"))
+        self.assertEqual(403, start["status"])
+        self.assertEqual("FORBIDDEN", json.loads(body["body"])["code"])
 
     async def test_health_uses_fresh_authoritative_clock_not_client_time(self):
         now = Mock(side_effect=[1760000000123456789, 1760000000987654321])

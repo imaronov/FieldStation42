@@ -26,6 +26,9 @@ class PlayPointQuery:
     def get_extents(self, network_name):
         return self._io.get_liquid_extents(network_name)
 
+    def get_program_metadata(self, network_name, start, end, limit):
+        return self._io.query_program_metadata(network_name, start, end, limit)
+
     def get_programming_block(self, network_name, when) -> LiquidBlock | None:
         block = self._io.get_liquid_block_at(network_name, when)
         if block is not None:

@@ -44,7 +44,15 @@ def run_backend(settings, runtime_dir=DEFAULT_RUNTIME, serve=serve_asgi):
         logging.getLogger("LiveTV").info("Live TV is disabled; not starting the backend.")
         return False
     with EndpointOwner(runtime_dir) as owner, ScheduleBuildRequests() as requests:
-        serve(create_app(owner, request_build=requests.request_build), owner.listener)
+        serve(create_app(owner, request_build=requests.request_build,
+                         max_resolution=settings.get("max_resolution", "1080p"),
+                         max_bitrate_kbps=settings.get("max_bitrate_kbps", 8000),
+                         allow_new_connections=settings.get("allow_new_connections", True),
+                         max_viewers=settings.get("max_viewers", 10),
+                         max_total_bandwidth_kbps=settings.get("max_total_bandwidth_kbps", 80000),
+                         max_concurrent_transcodes=settings.get("max_concurrent_transcodes", 3),
+                         segment_cache_mb=settings.get("segment_cache_mb", 512),
+                         session_timeout_seconds=settings.get("session_timeout_seconds", 60)), owner.listener)
     return True
 
 

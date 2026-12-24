@@ -45,6 +45,19 @@ window.addEventListener('resize', function () {
 
 // Layout components
 async function createMainMenu() {
+    // Live TV is independent of the physical player queue. A missing or
+    // unavailable feature endpoint must not change the legacy Remote item.
+    const watchTVMenuItem = (async () => {
+        try {
+            const features = await window.fs42Api.get('summary/features', { cache: 'no-store' });
+            if (features?.live_tv_enabled === true) {
+                return '<li class="pure-menu-item"><a href="/static/watch_tv.html" class="pure-menu-link">Watch TV</a></li>';
+            }
+        } catch (error) {
+            console.log('Could not check console features:', error);
+        }
+        return '';
+    })();
     // Check if player queue is connected
     let playerMenuItems = '';
     try {
@@ -67,6 +80,7 @@ async function createMainMenu() {
                 <li class="pure-menu-item"><a href="/static/catalog.html" class="pure-menu-link">Catalog</a></li>
                 <li class="pure-menu-item"><a href="/static/schedule.html" class="pure-menu-link">Schedule</a></li>
                 <li class="pure-menu-item"><a href="/static/guide.html" class="pure-menu-link">Guide</a></li>
+                ${await watchTVMenuItem}
                 <li class="pure-menu-item"><a href="/static/stations.html" class="pure-menu-link">Stations</a></li>
                 ${playerMenuItems}
                 <li class="pure-menu-item"><a href="/static/manage.html" class="pure-menu-link">Manage</a></li>

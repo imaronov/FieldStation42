@@ -5,6 +5,7 @@ rich
 textual
 ffmpeg-python
 fastapi
+httpx==0.28.1
 uvicorn
 PySide6>=6.8
 jsonschema

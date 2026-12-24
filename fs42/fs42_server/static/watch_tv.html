@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <title>Watch TV - FieldStation42</title>
+    <link rel="stylesheet" id="theme-css" href="/static/themes/default.css">
+    <link rel="stylesheet" href="/static/watch_tv.css">
+    <script src="/static/remote_commands.js" defer></script>
+    <script src="/static/watch_tv.js" defer></script>
+</head>
+<body class="watch-tv-page">
+    <header class="custom-menu watch-tv-header">
+        <span class="pure-menu-heading watch-tv-brand">FieldStation42</span>
+        <div class="watch-tv-header-actions">
+            <a class="watch-tv-home" href="/" data-watch-nav="console">Back to console</a>
+            <button type="button" id="watch-tv-preferences-toggle" data-watch-nav="preferences" aria-controls="watch-tv-preferences" aria-expanded="false">Preferences</button>
+        </div>
+    </header>
+
+    <main class="watch-tv-main" id="watch-tv-main">
+        <section class="watch-tv-panel watch-tv-preferences" id="watch-tv-preferences" aria-label="Appearance preferences" hidden>
+            <fieldset>
+                <legend>Theme</legend>
+                <div class="watch-tv-choice-list">
+                    <button type="button" data-watch-nav="preferences" data-watch-theme="default" aria-pressed="true">Default</button>
+                    <button type="button" data-watch-nav="preferences" data-watch-theme="default_alt" aria-pressed="false">Alternate</button>
+                    <button type="button" data-watch-nav="preferences" data-watch-theme="default_clean" aria-pressed="false">Clean</button>
+                    <button type="button" data-watch-nav="preferences" data-watch-theme="default_retro" aria-pressed="false">Retro</button>
+                </div>
+            </fieldset>
+            <fieldset>
+                <legend>UI scale</legend>
+                <div class="watch-tv-choice-list">
+                    <button type="button" data-watch-nav="preferences" data-watch-scale="small" aria-pressed="false">85%</button>
+                    <button type="button" data-watch-nav="preferences" data-watch-scale="auto" aria-pressed="true">Auto (100%)</button>
+                    <button type="button" data-watch-nav="preferences" data-watch-scale="large" aria-pressed="false">125%</button>
+                    <button type="button" data-watch-nav="preferences" data-watch-scale="extra-large" aria-pressed="false">150%</button>
+                </div>
+            </fieldset>
+        </section>
+        <div class="watch-tv-heading">
+            <h1>Watch TV</h1>
+            <p class="watch-tv-status" id="watch-tv-status" data-status="disconnected" role="status" aria-live="polite" aria-atomic="true">
+                <span class="watch-tv-status-dot" aria-hidden="true"></span>
+                <span id="watch-tv-status-label">Not connected</span>
+            </p>
+        </div>
+
+        <div class="watch-tv-layout">
+            <section class="watch-tv-player watch-tv-panel" aria-labelledby="watch-tv-player-title">
+                <h2 id="watch-tv-player-title" class="watch-tv-visually-hidden">TV player</h2>
+                <div class="watch-tv-screen" id="watch-tv-screen">
+                    <video id="watch-tv-video" controls playsinline preload="none" aria-label="Live TV video" hidden></video>
+                    <div class="watch-tv-slate" id="watch-tv-slate">
+                        <span class="watch-tv-slate-icon" aria-hidden="true"></span>
+                        <h3 id="watch-tv-slate-title">No active viewer session</h3>
+                        <p id="watch-tv-slate-message">Live TV playback will appear here when connected.</p>
+                    </div>
+                </div>
+                <div class="watch-tv-player-footer">
+                    <span id="watch-tv-channel-label">No channel selected</span>
+                    <div class="watch-tv-actions">
+                        <button type="button" id="watch-tv-connect" data-watch-nav="connect">Connect</button>
+                        <button type="button" id="watch-tv-previous" data-watch-nav="previous" disabled>Previous channel</button>
+                        <button type="button" id="watch-tv-disconnect" data-watch-nav="disconnect" disabled>Disconnect</button>
+                    </div>
+                </div>
+                <section class="watch-tv-now" aria-labelledby="watch-tv-now-title">
+                    <h3 id="watch-tv-now-title">Now playing</h3>
+                    <p id="watch-tv-program-title">Choose a channel to see programming.</p>
+                    <div id="watch-tv-progress-wrap" hidden>
+                        <progress id="watch-tv-progress" max="100" value="0" aria-label="Scheduled program progress"></progress>
+                        <p id="watch-tv-progress-label" class="watch-tv-muted"></p>
+                    </div>
+                </section>
+            </section>
+
+            <aside class="watch-tv-panel watch-tv-channels" aria-labelledby="watch-tv-channels-title">
+                <h2 id="watch-tv-channels-title">Channels</h2>
+                <div id="watch-tv-channel-list" class="watch-tv-channel-list">
+                    <p class="watch-tv-empty">Channel list unavailable without a viewer session.</p>
+                </div>
+            </aside>
+        </div>
+        <section class="watch-tv-panel watch-tv-guide" aria-labelledby="watch-tv-guide-title">
+            <h2 id="watch-tv-guide-title">Program guide</h2>
+            <p class="watch-tv-muted" id="watch-tv-guide-status" role="status">Connect to see current and upcoming programs.</p>
+            <div class="watch-tv-guide-list" id="watch-tv-guide-list"></div>
+        </section>
+        <noscript><p class="watch-tv-notice">Watch TV requires JavaScript to connect to a viewer session.</p></noscript>
+    </main>
+</body>
+</html>

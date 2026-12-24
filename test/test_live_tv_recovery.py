@@ -71,5 +71,35 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(0, agent._process.exitcode)
 
 
+class MediaRecoveryGateTests(unittest.TestCase):
+    def test_limits_backoff_and_idle_reset(self):
+        from fs42.live_tv.recovery import MediaRecoveryGate, RecoveryBusy
+        now = [0]
+        gate = MediaRecoveryGate(clock=lambda: now[0], max_viewers=2, max_inflight=1)
+        first = gate.begin("a")
+        self.assertEqual((1, 1000), (first.attempt, first.retry_after_ms))
+        for viewer in ("a", "b"):
+            with self.assertRaises(RecoveryBusy):
+                gate.begin(viewer)
+        gate.finish("a", first)
+        with self.assertRaises(RecoveryBusy) as error:
+            gate.begin("a")
+        self.assertEqual(1000, error.exception.retry_after_ms)
+        second_viewer = gate.begin("b")
+        gate.finish("b", second_viewer)
+        with self.assertRaises(RecoveryBusy):
+            gate.begin("c")
+        for attempt, delay in [(2, 2000), (3, 4000), (4, 8000), (5, 15000), (5, 15000)]:
+            now[0] += 16
+            permit = gate.begin("a")
+            # Backoff saturates at 15 seconds even through repeated failures.
+            self.assertEqual((attempt, delay), (permit.attempt, permit.retry_after_ms))
+            gate.finish("a", permit)
+        now[0] += 61
+        reset = gate.begin("a")
+        self.assertEqual(1, reset.attempt)
+        gate.finish("a", reset)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -157,15 +157,16 @@ class RenderTests(unittest.TestCase):
         store = RenditionStore(runner=runner)
         check = Mock()
         results = []
+        choice = DeliveryChoice("transcode", "video/mp4", 0, 1, 0, 1000)
         def work():
             with self.source.open("rb") as handle:
-                results.append(store.produce(self.source, handle, None, check))
+                results.append(store.produce(self.source, handle, choice, check))
         worker = threading.Thread(target=work)
         worker.start()
         try:
             self.assertTrue(entered.wait(3))
             with self.source.open("rb") as handle, self.assertRaisesRegex(RenditionError, "render_busy"):
-                store.produce(self.source, handle, None, check)
+                store.produce(self.source, handle, replace(choice, source_end_ms=2000), check)
         finally:
             finish.set()
             worker.join(5)

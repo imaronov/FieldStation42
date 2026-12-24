@@ -1,0 +1,343 @@
+/* Watch TV: one player and channel browser, adapted to the available viewport. */
+.watch-tv-page {
+    --watch-tv-accent: #61afef;
+    --watch-tv-surface: #161b22;
+    --watch-tv-border: #30363d;
+    --watch-tv-muted: #a6b0bc;
+    --watch-tv-bg: #0d1117;
+    --watch-tv-text: #e6e6e6;
+    --watch-tv-button: #21262d;
+    --watch-tv-active: #30363d;
+    --watch-tv-base-font: 1rem;
+    --watch-tv-scale: 1;
+    --watch-tv-gutter: clamp(0.75rem, 3vw, 2rem);
+    --watch-tv-gap: 1rem;
+    --watch-tv-control-min: max(44px, 2.6em);
+    margin: 0;
+    min-width: 0;
+    background: var(--watch-tv-bg);
+    color: var(--watch-tv-text);
+    color-scheme: dark;
+    font-size: calc(var(--watch-tv-base-font) * var(--watch-tv-scale));
+}
+
+/* Adapt the console's existing dark palettes to the player, guide and controls. */
+.watch-tv-page[data-watch-theme="default_alt"] {
+    --watch-tv-bg: #181825;
+    --watch-tv-surface: #232347;
+    --watch-tv-border: #505078;
+    --watch-tv-text: #e0e0e0;
+    --watch-tv-muted: #bcbcd5;
+    --watch-tv-accent: #00ffd0;
+    --watch-tv-button: #303052;
+    --watch-tv-active: #404066;
+}
+.watch-tv-page[data-watch-theme="default_clean"] {
+    --watch-tv-bg: #1a1c2a;
+    --watch-tv-surface: #262837;
+    --watch-tv-border: #4b5064;
+    --watch-tv-text: #d4d4d4;
+    --watch-tv-muted: #b9c0cf;
+    --watch-tv-accent: #3dd8ff;
+    --watch-tv-button: #303446;
+    --watch-tv-active: #364157;
+}
+.watch-tv-page[data-watch-theme="default_retro"] {
+    --watch-tv-bg: #1a1a1a;
+    --watch-tv-surface: #222;
+    --watch-tv-border: #505050;
+    --watch-tv-text: #f8f8f2;
+    --watch-tv-muted: #bcbcbc;
+    --watch-tv-accent: #80bfff;
+    --watch-tv-button: #303030;
+    --watch-tv-active: #404040;
+}
+.watch-tv-page[data-watch-scale="small"] { --watch-tv-scale: 0.85; }
+.watch-tv-page[data-watch-scale="large"] { --watch-tv-scale: 1.25; }
+.watch-tv-page[data-watch-scale="extra-large"] { --watch-tv-scale: 1.5; }
+
+/* Suppress console text effects that obscure smaller guide and slate text. */
+.watch-tv-page :where(h1,h2,h3,p,a,li) { color: inherit; text-shadow: none; }
+.watch-tv-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5em 1em; min-width: 0; }
+.watch-tv-preferences { display: grid; gap: 0.75em; padding: 0.75em; margin-bottom: var(--watch-tv-gap); }
+.watch-tv-preferences fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.watch-tv-preferences legend { padding: 0 0 0.35em; font-weight: 600; }
+.watch-tv-choice-list { display: flex; flex-wrap: wrap; gap: 0.5em; }
+.watch-tv-page .watch-tv-choice-list button[aria-pressed="true"] { border-color: var(--watch-tv-accent); color: var(--watch-tv-accent); font-weight: 600; }
+
+.watch-tv-page *, .watch-tv-page *::before, .watch-tv-page *::after {
+    box-sizing: border-box;
+}
+
+.watch-tv-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+    padding: 0.5rem var(--watch-tv-gutter);
+    background: var(--watch-tv-surface);
+    color: var(--watch-tv-text);
+}
+
+.watch-tv-brand, .watch-tv-home {
+    text-decoration: none;
+    line-height: 1.5;
+}
+
+.watch-tv-brand { font-size: 1.15em; overflow-wrap: anywhere; }
+.watch-tv-home {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--watch-tv-control-min);
+    color: var(--watch-tv-muted);
+    font-size: 0.9em;
+}
+.watch-tv-home:hover { color: var(--watch-tv-accent); text-decoration: underline; }
+.watch-tv-page a:focus { outline: 2px solid var(--watch-tv-accent); outline-offset: 4px; }
+.watch-tv-page a:focus-visible { outline-width: 3px; }
+
+.watch-tv-main {
+    max-width: 94rem;
+    margin: 0 auto;
+    padding: var(--watch-tv-gutter);
+}
+
+.watch-tv-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    margin-bottom: 1rem;
+}
+
+.watch-tv-heading h1 { margin: 0; font-size: 1.75em; line-height: 1.3; }
+.watch-tv-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.45rem 0.75rem;
+    border: 1px solid var(--watch-tv-border);
+    border-radius: 1rem;
+    color: var(--watch-tv-muted);
+    font-size: 0.85em;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.watch-tv-status-dot { width: 0.5em; height: 0.5em; flex: none; background: currentColor; border-radius: 50%; }
+.watch-tv-status[data-status="playing"] { color: #7ee787; }
+.watch-tv-status:is([data-status="tuning"], [data-status="buffering"], [data-status="building_schedule"]) { color: #e3b341; }
+.watch-tv-status:is([data-status="technical_difficulty"], [data-status="locked"], [data-status="unsupported"]) { color: #ffb4ab; }
+
+.watch-tv-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: var(--watch-tv-gap);
+}
+
+.watch-tv-panel {
+    min-width: 0;
+    border: 1px solid var(--watch-tv-border);
+    border-radius: 0.5rem;
+    background: var(--watch-tv-surface);
+}
+
+.watch-tv-screen {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 100%;
+    min-width: 0;
+    aspect-ratio: 16 / 9;
+    min-height: max(11rem, 11em);
+    overflow: hidden;
+    border-radius: 0.45rem 0.45rem 0 0;
+    background: #080b10;
+    color: #e6e6e6;
+}
+
+.watch-tv-screen video {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.watch-tv-page [hidden] { display: none !important; }
+
+.watch-tv-slate {
+    display: grid;
+    justify-items: center;
+    gap: 0.65rem;
+    max-width: 30em;
+    min-width: 0;
+    width: 100%;
+    padding: 0.75em;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.watch-tv-slate-icon {
+    position: relative;
+    width: 3em;
+    aspect-ratio: 16 / 10;
+    border: 2px solid #80bfff;
+    border-radius: 0.25rem;
+    margin-bottom: 0.5rem;
+}
+.watch-tv-slate-icon::after {
+    content: '';
+    position: absolute;
+    width: 42%;
+    height: 2px;
+    background: #80bfff;
+    left: 29%;
+    bottom: -0.45rem;
+}
+.watch-tv-slate h3 { margin: 0; font-size: 1.15em; font-weight: 600; }
+.watch-tv-slate p { margin: 0; font-size: 0.95em; color: #a6b0bc; line-height: 1.5; }
+
+.watch-tv-player-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    padding: 0.75em;
+    font-size: 0.95em;
+    overflow-wrap: anywhere;
+}
+
+#watch-tv-channel-label { min-width: 0; max-width: 100%; flex: 1 1 10em; }
+.watch-tv-channels { display: flex; flex-direction: column; min-height: 0; padding: 0.75em; }
+.watch-tv-channels h2 { font-size: 1.15em; margin: 0 0 0.65em; }
+.watch-tv-channel-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    align-content: start;
+    gap: 0.5em;
+    min-width: 0;
+    min-height: 0;
+    border-top: 1px solid var(--watch-tv-border);
+    padding: 0.5em 4px 4px;
+}
+.watch-tv-empty { grid-column: 1 / -1; color: var(--watch-tv-muted); font-size: 0.9em; line-height: 1.5; margin: 0.5em 0 0; overflow-wrap: anywhere; }
+.watch-tv-notice { color: var(--watch-tv-muted); line-height: 1.5; }
+
+.watch-tv-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; gap: 0.5em; }
+#watch-tv-connect { grid-column: 1 / -1; }
+.watch-tv-page button { min-width: 0; min-height: var(--watch-tv-control-min); border: 1px solid var(--watch-tv-border); border-radius: .35em; padding: .6em .8em; background: var(--watch-tv-button); color: inherit; font: inherit; cursor: pointer; white-space: normal; overflow-wrap: anywhere; }
+.watch-tv-page button:focus, .watch-tv-guide-row:focus { outline: 2px solid var(--watch-tv-accent); outline-offset: 1px; }
+.watch-tv-page button:focus-visible, .watch-tv-guide-row:focus-visible { outline-width: 3px; }
+.watch-tv-page button:disabled, .watch-tv-page button[aria-disabled="true"] { opacity: .55; cursor: default; }
+.watch-tv-page button:not(:disabled):not([aria-disabled="true"]):active { border-color: var(--watch-tv-accent); background: var(--watch-tv-active); }
+.watch-tv-page [data-watch-nav] { scroll-margin: 0.5em; }
+.watch-tv-channel-list { scroll-padding: 4px; }
+.watch-tv-channel-button { width: 100%; text-align: left; }
+.watch-tv-channel-button[aria-current="true"] { border-color: var(--watch-tv-accent); color: var(--watch-tv-accent); }
+
+.watch-tv-now { padding: 0.75em; border-top: 1px solid var(--watch-tv-border); overflow-wrap: anywhere; }
+.watch-tv-now h3 { margin: 0 0 0.35em; font-size: 0.9em; color: var(--watch-tv-muted); }
+.watch-tv-now p { margin: 0 0 0.35em; }
+.watch-tv-now progress { display: block; width: 100%; height: 0.65em; accent-color: var(--watch-tv-accent); }
+.watch-tv-muted { color: var(--watch-tv-muted); font-size: 0.85em; line-height: 1.5; }
+#watch-tv-progress-label { margin: 0.3em 0 0; }
+.watch-tv-guide { margin-top: var(--watch-tv-gap); padding: 0.75em; overflow-wrap: anywhere; }
+.watch-tv-guide h2 { font-size: 1.15em; margin: 0 0 0.4em; }
+.watch-tv-guide-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.65em; }
+.watch-tv-guide-row { min-width: 0; padding: 0.7em; border: 1px solid var(--watch-tv-border); border-radius: 0.35em; }
+.watch-tv-guide-row h3 { font-size: 1em; margin: 0 0 0.35em; color: var(--watch-tv-accent); }
+.watch-tv-guide-row p { margin: 0.3em 0; }
+.watch-tv-guide-row ul { margin: 0.4em 0 0; padding-inline-start: 1.2em; }
+.watch-tv-guide-row li { margin-block: 0.35em; }
+@media (min-width: 40em) {
+    .watch-tv-guide-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 75em) {
+    .watch-tv-guide-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+.watch-tv-visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* Portrait tablets: keep the player above a denser channel browser. */
+@media (min-width: 40em) {
+    .watch-tv-channel-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .watch-tv-actions { display: flex; flex-wrap: wrap; width: auto; max-width: 100%; }
+    .watch-tv-actions button { flex: 1 1 auto; }
+    .watch-tv-slate { padding: 1em; }
+}
+
+/* Landscape tablets and desktop: one player alongside a scrollable channel rail. */
+@media (min-width: 56em) and (orientation: landscape), (min-width: 75em) {
+    .watch-tv-layout { grid-template-columns: minmax(0, 1fr) minmax(15rem, 26%); }
+    .watch-tv-screen { max-height: max(12rem, calc(100vh - 10rem)); }
+    .watch-tv-channels { max-height: max(18rem, calc(100vh - 9rem)); }
+    .watch-tv-channel-list { grid-template-columns: minmax(0, 1fr); overflow-y: auto; scrollbar-gutter: stable; }
+    /* Keep a long rail from increasing the player's row height. Older TV
+       engines without size containment retain the viewport-height limit. */
+    @supports (contain: size) {
+        .watch-tv-channels { contain: size; align-self: stretch; max-height: none; }
+    }
+}
+
+/* Short landscape phones: more room for the player and less vertical chrome. */
+@media (min-width: 36em) and (max-height: 30em) and (orientation: landscape) {
+    .watch-tv-page { --watch-tv-gutter: 0.6rem; --watch-tv-gap: 0.6rem; }
+    .watch-tv-header { padding-block: 0.15rem; }
+    .watch-tv-heading { margin-bottom: 0.5rem; }
+    .watch-tv-heading h1 { font-size: 1.3em; }
+    .watch-tv-layout { grid-template-columns: minmax(0, 1fr) minmax(11rem, 34%); }
+    .watch-tv-screen { min-height: max(8rem, 8em); max-height: max(8rem, calc(100vh - 8rem)); }
+    .watch-tv-slate { gap: 0.4em; }
+    .watch-tv-slate-icon { width: 2em; }
+    .watch-tv-actions { display: flex; flex-wrap: wrap; width: 100%; }
+    .watch-tv-actions button { flex: 1 1 auto; }
+    .watch-tv-channels { max-height: max(12rem, calc(100vh - 6rem)); }
+    .watch-tv-channel-list { grid-template-columns: minmax(0, 1fr); overflow-y: auto; scrollbar-gutter: stable; }
+    @supports (contain: size) {
+        .watch-tv-channels { contain: size; align-self: stretch; max-height: none; }
+    }
+}
+
+/* Large landscape windows / TVs: a larger viewing-distance scale and safe
+   margins. A smaller non-pointer landscape display may also be a TV.
+   These are viewport heuristics, not hardware detection or saved UI scale. */
+@media (min-width: 100em) and (min-height: 45em) and (orientation: landscape),
+       (min-width: 80em) and (min-height: 40em) and (orientation: landscape) and (pointer: none) {
+    .watch-tv-page {
+        --watch-tv-gutter: 3vw;
+        --watch-tv-gap: 1.25em;
+        --watch-tv-base-font: clamp(1.2rem, 1.25vw, 3rem);
+    }
+    .watch-tv-header { padding-block: 0.6em; }
+    .watch-tv-main { max-width: none; padding-block: 2vh 3vh; }
+    .watch-tv-heading { margin-bottom: 0.85em; }
+    .watch-tv-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 27%); }
+    .watch-tv-screen { min-height: 11em; max-height: max(11em, calc(100vh - 11em)); }
+    .watch-tv-panel { border-radius: 0.5em; }
+    .watch-tv-channels { padding: 0.85em; max-height: max(14em, calc(100vh - 8em)); }
+    @supports (contain: size) {
+        .watch-tv-channels { max-height: none; }
+    }
+}
+
+/* A narrow phone at enlarged scale needs a taller empty-player slate. */
+@media (max-width: 39.99em) and (orientation: portrait) {
+    .watch-tv-page:is([data-watch-scale="large"], [data-watch-scale="extra-large"]) .watch-tv-screen {
+        min-height: 13em;
+    }
+}

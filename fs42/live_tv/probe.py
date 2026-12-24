@@ -44,6 +44,8 @@ class StreamMetadata:
     duration_ms: int | None
     default: bool
     attached_picture: bool
+    language: str | None = None
+    forced: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,8 +86,32 @@ def _profile(value):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_. +()-]{1,80}", value) else None
 
 
+TEXT_SUBTITLE_CODECS = frozenset({"subrip", "ass", "ssa", "mov_text", "webvtt", "text"})
+
+@dataclass(frozen=True)
+class TrackOption:
+    index: int
+    kind: str
+    codec: str | None
+    language: str | None
+    default: bool
+    forced: bool
+    selectable: bool
+
+
+def available_tracks(metadata):
+    return tuple(TrackOption(s.index, s.kind, s.codec, s.language, s.default, s.forced,
+                             bool(s.codec) if s.kind == "audio" else s.codec in TEXT_SUBTITLE_CODECS)
+                 for s in metadata.streams if s.kind in ("audio", "subtitle"))
+
+
+def _language(value):
+    return (value.lower() if isinstance(value, str) and
+            re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,3}", value) else None)
+
+
 def parse_metadata(raw):
-    """Discard tags, filenames, errors and other uncontrolled probe fields."""
+    """Keep only trusted-shape stream fields and sanitized language tags."""
     try:
         if len(raw) > _MAX_OUTPUT:
             raise ValueError
@@ -111,6 +137,7 @@ def parse_metadata(raw):
                 _integer(row.get("channels")), _integer(row.get("sample_rate")),
                 _milliseconds(row.get("duration")), disposition.get("default") == 1,
                 disposition.get("attached_pic") == 1,
+                _language(row.get("tags", {}).get("language")), disposition.get("forced") == 1,
             ))
         duration = _milliseconds(fmt.get("duration"))
         source = "container" if duration is not None else None
@@ -170,7 +197,7 @@ def _ffprobe(path, handle):
     command += ["-show_entries",
                 "format=format_name,duration:stream=index,codec_type,codec_name,profile,"
                 "pix_fmt,width,height,channels,sample_rate,duration:"
-                "stream_disposition=default,attached_pic", "-of", "json", "-i", source]
+                "stream_disposition=default,attached_pic,forced:stream_tags=language", "-of", "json", "-i", source]
     return parse_metadata(_bounded_output(command, _TIMEOUT, (fd,) if use_fd else ()))
 
 

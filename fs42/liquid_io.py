@@ -144,6 +144,15 @@ class LiquidIO:
 
             return liquid_blocks
 
+    def query_program_metadata(self, station_name, start, end, limit):
+        """Bounded guide projection of the persisted schedule, without media or catalog hydration."""
+        with self._get_connection() as connection:
+            return connection.execute(
+                "SELECT title, liquid_type, start_time, end_time FROM liquid_blocks "
+                "WHERE station = ? AND start_time < ? AND end_time > ? "
+                "ORDER BY start_time LIMIT ?", (station_name, end, start, limit)
+            ).fetchall()
+
     def get_liquid_block_at(self, station_name: str, when: datetime) -> LiquidBlock | None:
         ts = when.isoformat(sep=" ")
         with self._get_connection() as connection:

@@ -19,6 +19,7 @@ from fs42.player_ipc import PlayerCommandClient, PlayerUnavailable
 from fs42.live_schedule_agent import LiveScheduleAgent, schedule_agent_settings
 from .api import routers
 from . import auth
+from .live_tv_gateway import router as live_tv_router
 
 _shutdown_queue = None
 player_command_queue = None
@@ -129,6 +130,7 @@ async def logout():
 # Include routers from the api package
 for router in routers:
     fapi.include_router(router)
+fapi.include_router(live_tv_router)
 
 
 def _mount_static():
